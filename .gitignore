@@ -1,0 +1,11 @@
+build/
+out/
+.cache/
+cmake-build-*/
+CMakeUserPresets.json
+*.exe
+*.o
+*.obj
+*.a
+*.lib
+*.dll
