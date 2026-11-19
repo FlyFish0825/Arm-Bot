@@ -271,10 +271,31 @@ int main() {
 
 
 
+    //计算每个连杆质心的线速度和线加速度
+    vector<SX> v_com_links(3);
+    vector<SX> a_com_links(3);
+    for(int i = 0; i < 3; i++) {
+        SX T_i = (i == 0) ? T01 : ((i == 1) ? T02 : T03);
+        // 质心相对连杆原点的位移，转换到基坐标系
+        SX r_com = SX::mtimes(T_i(Slice(0,3), Slice(0,3)), toSX(link_com[i]));
+
+        v_com_links[i] = v_links[i] + cross(we_links[i], r_com);
+        a_com_links[i] = a_links[i] + cross(we_links_acc[i], r_com) + cross(we_links[i], cross(we_links[i], r_com));
+    }   
+    Function f_v_com_links = Function("f_v_com_links", {q, dq}, {v_com_links[0], v_com_links[1], v_com_links[2]});
+    Function f_a_com_links = Function("f_a_com_links", {q, dq, ddq}, {a_com_links[0], a_com_links[1], a_com_links[2]});
+    vector<DM> v_com_links_eval = f_v_com_links(vector<DM>{DM{q_state}, DM{dq_state}});
+    vector<DM> a_com_links_eval = f_a_com_links(vector<DM>{DM{q_state}, DM{dq_state}, DM{ddq_state}});
+    cout << "\n连杆质心线速度和线加速度:\n";
+    for(int i = 0; i < 3; i++) {
+       cout << "Link " << i+1 << " center of mass linear velocity:\n" << v_com_links_eval[i] << endl;
+       cout << "Link " << i+1 << " center of mass linear acceleration:\n" << a_com_links_eval[i] << endl;
+    }
 
 
 
 
+    
 
 
     return 0;
