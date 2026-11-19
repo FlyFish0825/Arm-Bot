@@ -257,9 +257,12 @@ int main() {
 
     // 计算每个连杆的线加速度
     vector<SX> a_links(3);
-    a_links[0] =  0     +      cross(we_links_acc[0],T01(Slice(0,3),3)) + cross(we_links[0], cross(we_links[0], T01(Slice(0,3),3))) ;
-    a_links[1] =  a_links[0] + cross(we_links_acc[1],T01(Slice(0,3),3)) + cross(we_links[1], cross(we_links[1], T02(Slice(0,3),3)-T01(Slice(0,3),3))) ;
-    a_links[2] =  a_links[1] + cross(we_links_acc[2],T01(Slice(0,3),3)) + cross(we_links[2], cross(we_links[2], T03(Slice(0,3),3)-T02(Slice(0,3),3))) ;
+    a_links[0] =  0     +      cross(we_links_acc[0],T01(Slice(0,3),3)) 
+                + cross(we_links[0], cross(we_links[0], T01(Slice(0,3),3))) ;
+    a_links[1] =  a_links[0] + cross(we_links_acc[1],T02(Slice(0,3),3)-T01(Slice(0,3),3))
+                + cross(we_links[1], cross(we_links[1], T02(Slice(0,3),3)-T01(Slice(0,3),3))) ;
+    a_links[2] =  a_links[1] + cross(we_links_acc[2],T03(Slice(0,3),3)-T02(Slice(0,3),3)) 
+                + cross(we_links[2], cross(we_links[2], T03(Slice(0,3),3)-T02(Slice(0,3),3))) ;
     Function f_a_links = Function("f_a_links", {q, dq, ddq}, {a_links[0], a_links[1], a_links[2]});
     vector<DM> a_links_eval = f_a_links(vector<DM>{DM{q_state}, DM{dq_state}, DM{ddq_state}});
     for(int i = 0; i < 3; i++) {
