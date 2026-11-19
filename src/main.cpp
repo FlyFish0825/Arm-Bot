@@ -2,6 +2,7 @@
 #include <casadi/core/function.hpp>
 #include <casadi/core/generic_matrix.hpp>
 #include <casadi/core/slice.hpp>
+#include <casadi/core/sx_fwd.hpp>
 #include <iostream>
 #include <casadi/casadi.hpp>
 #include <casadi/core/sx.hpp>
@@ -36,6 +37,7 @@ vector<Vector3d> DH_params = {
 };
 
 vector<double> link_mass = {2.0, 1.6, 1.0};
+
 
 // 局部坐标下的质心位置 (Vector3d)
 vector<Vector3d> link_com = {
@@ -84,7 +86,18 @@ auto toSX = [](const Vector3d& v) {
 };
 
 
+// Eigen::Matrix3d 转 CasADi::SX
+auto toSXMatrix = [](const Matrix3d& M) {
+    SX result = SX::zeros(3, 3);
 
+    for (int i = 0; i < 3; i++) {
+        for (int j = 0; j < 3; j++) {
+            result(i, j) = M(i, j);
+        }
+    }
+
+    return result;
+};
 
 
 
@@ -178,9 +191,6 @@ int main() {
     Function f_we_Acc = Function("f_we_Acc", {q, dq, ddq}, {E_w_Acc}); // 重力向量函数
 
 
-    
-
-
 
 
 
@@ -218,10 +228,17 @@ int main() {
 
     // 相邻坐标系原点之间的位移（基坐标系）
     SX r01 = T01(Slice(0,3),3);
+    SX r02 = T02(Slice(0,3),3) ;
+    SX r03 = T03(Slice(0,3),3);
+    SX r_all = SX::horzcat({r01,r02,r03});
     SX r12 = T02(Slice(0,3),3) - T01(Slice(0,3),3);
     SX r23 = T03(Slice(0,3),3) - T02(Slice(0,3),3);
 
-
+    // 坐标系之间的旋转矩阵（基坐标系）
+    SX R01 = T01(Slice(0,3), Slice(0,3));
+    SX R02 = T02(Slice(0,3), Slice(0,3));
+    SX R03 = T03(Slice(0,3), Slice(0,3));
+            
     // 计算每个连杆的角速度
     vector<SX> we_links(3);
     we_links[0] = 0 +   jw(Slice(0,3),0) * dq(0);
@@ -292,10 +309,155 @@ int main() {
        cout << "Link " << i+1 << " center of mass linear acceleration:\n" << a_com_links_eval[i] << endl;
     }
 
+    cout << "\n重力向量:\n" << gravity_vector.transpose() << endl;
+    cout << "添加重力后的连杆质心线加速度:\n";
+    vector<SX> a_com_with_gravity(3);
+    for(int i = 0; i < 3; i++) {
+        a_com_with_gravity[i] = a_com_links_eval[i] - DM{toSX(gravity_vector)};
+    }
+    Function f_a_com_with_gravity = Function("f_a_com_with_gravity", {q, dq, ddq}, {a_com_with_gravity[0], a_com_with_gravity[1], a_com_with_gravity[2]});
+    vector<DM> a_com_with_gravity_eval = f_a_com_with_gravity(vector<DM>{DM{q_state}, DM{dq_state}, DM{ddq_state}});
+    for(int i = 0; i < 3; i++) {
+        cout << "Link " << i+1 << " center of mass linear acceleration with gravity:\n" << a_com_with_gravity_eval[i] << endl;
+    }
+
+
+    // 计算每个连杆的惯性张量在基坐标系下的表示
+    vector<SX> I_links_base(3);
+    for(int i = 0; i < 3; i++) {
+        SX R_i = (i == 0) ? R01 : ((i == 1) ? R02 : R03);
+        I_links_base[i] = SX::mtimes(R_i, SX::mtimes(toSXMatrix(link_inertia[i]), R_i.T()));
+    }
+    Function f_I_links_base = Function("f_I_links_base", {q}, {I_links_base[0], I_links_base[1], I_links_base[2]});
+    vector<DM> I_links_base_eval = f_I_links_base(DM{q_state});
+    cout << "\n连杆惯性张量在基坐标系下的表示:\n";
+    for(int i = 0; i < 3; i++) {
+        cout << "Link " << i+1 << " inertia tensor in base frame:\n" <<     I_links_base_eval[i] << endl;
+    }
+
+
+    //惯性力
+    vector<SX> F_inertia(3);
+    for(int i = 0; i < 3; i++) {
+        F_inertia[i] = SX::mtimes(link_mass[i], a_com_with_gravity[i]);
+    }
+    Function f_F_inertia = Function("f_F_inertia", {q, dq, ddq}, {F_inertia[0], F_inertia[1], F_inertia[2]});
+    vector<DM> F_inertia_eval = f_F_inertia(vector<DM>{DM{q_state}, DM{dq_state}, DM{ddq_state}});
+    cout << "\n连杆惯性力:\n";
+    for(int i = 0; i < 3; i++) {
+        cout << "Link " << i+1 << " inertia force:\n" << F_inertia_eval[i] << endl;
+    }
+
+
+    //惯性力矩
+    vector<SX> N_inertia(3);
+    for(int i = 0; i < 3; i++) {
+        N_inertia[i] = SX::mtimes(I_links_base[i], we_links_acc[i]) + cross(we_links[i], SX::mtimes(I_links_base[i], we_links[i]));
+    }                                                                           
+   Function f_N_inertia = Function("f_N_inertia", {q, dq, ddq}, {N_inertia[0], N_inertia[1], N_inertia[2]});
+   vector<DM> N_inertia_eval = f_N_inertia(vector<DM>{DM{q_state}, DM{dq_state}, DM{ddq_state}});
+   cout << "\n连杆惯性力矩:\n";
+   for(int i = 0; i < 3; i++) {
+       cout << "Link " << i+1 << " inertia torque:\n" << N_inertia_eval[i] << endl;
+   }
 
 
 
-    
+   //关节合力
+    vector<SX> F_joint = {SX::zeros(3), SX::zeros(3), SX::zeros(3)};
+    for(int i = 2; i >= 0; i--) {
+        if(i == 2) {
+            F_joint[i] = F_inertia[i];
+        } else {
+            F_joint[i] = F_inertia[i] + F_joint[i+1];
+        }
+    }
+
+    //关节合力距
+    const vector<SX> origin = {SX::zeros(3), r01, r02};
+    vector<SX> N_joint = {SX::zeros(3), SX::zeros(3), SX::zeros(3)};
+    for(int i = 2; i >= 0; i--) {
+
+        N_joint[i] = N_inertia[i] +cross(position_c(Slice(0,3),i) - origin[i], F_inertia[i] );
+        if(i < 2) {
+            N_joint[i] = N_joint[i] + N_joint[i+1] + cross(origin[i+1] - origin[i], F_joint[i+1]);
+        }
+    }
+
+
+    Function f_F_joint = Function("f_F_joint", {q, dq, ddq}, {F_joint[0], F_joint[1], F_joint[2]});
+    Function f_N_joint = Function("f_N_joint", {q, dq, ddq}, {N_joint[0], N_joint[1], N_joint[2]});
+    vector<DM> F_joint_eval = f_F_joint(vector<DM>{DM{q_state}, DM{dq_state}, DM{ddq_state}});
+    vector<DM> N_joint_eval = f_N_joint(vector<DM>{DM{q_state}, DM{dq_state}, DM{ddq_state}});
+    cout << "\n关节合力:\n";
+    for(int i = 0; i < 3; i++) {
+        cout << "Joint " << i+1 << " total force:\n" << F_joint_eval[i] << endl;
+    }
+    cout << "\n关节合力矩:\n";
+    for(int i = 0; i < 3; i++) {
+        cout << "Joint " << i+1 << " total torque:\n" << N_joint_eval[i] << endl;
+    }
+
+
+    // 计算关节力矩
+    vector<SX> tau(3);
+    for(int i = 0; i < 3; i++) {
+        tau[i] = dot(N_joint[i], jw(Slice(0,3),i));
+    }
+    SX tau_vec = SX::vertcat({
+            tau[0], tau[1], tau[2]
+            });
+
+
+
+    Function f_tau_vec = Function("f_tau_vec", {q, dq, ddq}, {tau[0], tau[1], tau[2]});
+    vector<DM> tau_eval = f_tau_vec(vector<DM>{DM{q_state}, DM{dq_state}, DM{ddq_state}});
+    cout << "\n关节力矩:\n";
+    for(int i = 0; i < 3; i++) {
+        cout << "Joint " << i+1 << " torque:\n" << tau_eval[i] << endl;
+    }
+
+
+    DM q_val   = DM{q_state};
+    DM dq_val  = DM{dq_state};
+    DM ddq_val = DM{ddq_state};
+    DM zero    = DM::zeros(3,1);
+
+    auto RNEA = [&](const DM &q_in, const DM &dq_in, const DM &ddq_in) -> DM {
+      return f_tau_vec(vector<DM>{q_in, dq_in, ddq_in});
+    };
+
+    // 重力补偿力矩
+    DM G = RNEA(q_val, zero, zero);
+
+    // 惯性矩阵
+    DM M = DM::zeros(3,3);
+
+    for (int i = 0; i < 3; i++) {
+        DM e = DM::zeros(3,1);
+        e(i) = 1.0;
+
+        M(Slice(),i) = RNEA(q_val, zero, e) - G;
+    }
+
+    // 科氏力与离心力项
+    DM C_dq = RNEA(q_val, dq_val, zero) - G;
+
+    // 惯性力矩
+    DM M_ddq = mtimes(M, ddq_val);
+
+    // 完整验证
+    DM tau_model = M_ddq + C_dq + G;
+    DM tau_rnea  = RNEA(q_val, dq_val, ddq_val);
+
+    cout << "M(q):\n" << M << endl;
+    cout << "G(q):\n" << G << endl;
+    cout << "C*dq:\n" << C_dq << endl;
+    cout << "M*ddq:\n" << M_ddq << endl;
+    cout << "Error:\n" << tau_model - tau_rnea << endl;
+
+
+
 
 
     return 0;
