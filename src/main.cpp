@@ -1,6 +1,24 @@
 #include "support/viewer.hpp"
-
+#include <Eigen/Dense>
+#include <casadi/casadi.hpp>
 #include <cmath>
+
+
+
+
+
+using namespace casadi;
+using namespace std;
+using namespace Eigen;
+
+
+
+
+
+
+
+
+
 
 void control(Ur5e& arm, Mode mode) {
     const auto state = arm.state();

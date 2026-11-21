@@ -3,6 +3,13 @@ project(UR5e_Study LANGUAGES CXX)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+set(Eigen3_DIR "E:/software/Pinocchio/prefix/share/eigen3/cmake" CACHE PATH
+    "Directory containing Eigen3Config.cmake")
+set(casadi_DIR "E:/software/CasADi/3.7.2/casadi/cmake" CACHE PATH
+    "Directory containing casadi-config.cmake")
+find_package(Eigen3 CONFIG REQUIRED)
+find_package(casadi CONFIG REQUIRED)
+
 set(LAB_SDK "E:/software/UR5e_MuJoCo_Lab" CACHE PATH "MuJoCo and GLFW archive root")
 set(MUJOCO_ROOT "${LAB_SDK}/mujoco")
 set(GLFW_ROOT "${LAB_SDK}/glfw/glfw-3.5.1.bin.WIN64")
@@ -22,7 +29,11 @@ target_compile_definitions(ur5e_demo PRIVATE
 target_compile_features(ur5e_demo PRIVATE cxx_std_17)
 target_include_directories(ur5e_demo SYSTEM PRIVATE
     "${MUJOCO_ROOT}/include" "${GLFW_ROOT}/include")
-target_link_libraries(ur5e_demo PRIVATE "${MUJOCO_LINK}" "${GLFW_LINK}")
+target_link_libraries(ur5e_demo PRIVATE
+    "${MUJOCO_LINK}"
+    "${GLFW_LINK}"
+    Eigen3::Eigen
+    casadi::casadi)
 if(MSVC)
     target_compile_options(ur5e_demo PRIVATE /W4)
 else()
@@ -31,3 +42,9 @@ endif()
 set_target_properties(ur5e_demo PROPERTIES RUNTIME_OUTPUT_DIRECTORY "$<1:${CMAKE_CURRENT_BINARY_DIR}>")
 configure_file("${MUJOCO_ROOT}/bin/mujoco.dll" mujoco.dll COPYONLY)
 configure_file("${GLFW_BIN}/glfw3.dll" glfw3.dll COPYONLY)
+
+# CasADi loads solver plugins at runtime. Keep the SDK DLLs with the executable.
+get_target_property(CASADI_DLL casadi::casadi IMPORTED_LOCATION_RELEASE)
+get_filename_component(CASADI_RUNTIME_DIR "${CASADI_DLL}" DIRECTORY)
+file(GLOB CASADI_RUNTIME_DLLS "${CASADI_RUNTIME_DIR}/*.dll")
+file(COPY ${CASADI_RUNTIME_DLLS} DESTINATION "${CMAKE_CURRENT_BINARY_DIR}")
