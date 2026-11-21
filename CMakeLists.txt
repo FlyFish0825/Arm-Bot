@@ -1,35 +1,33 @@
 cmake_minimum_required(VERSION 3.20)
+project(UR5e_Study LANGUAGES CXX)
 
-project(cpp_starter LANGUAGES CXX)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-set(CMAKE_CXX_STANDARD 17)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_CXX_EXTENSIONS OFF)
-
-set(CASADI_SDK_ROOT "E:/software/CasADi/3.7.2/casadi")
-set(casadi_DIR "${CASADI_SDK_ROOT}/cmake")
-find_package(casadi CONFIG REQUIRED)
-
-
-
-set(EIGEN3_SDK_ROOT "E:/software/Pinocchio/prefix/share/eigen3")
-set(eigen3_DIR "${EIGEN3_SDK_ROOT}/cmake")
-find_package(eigen3 CONFIG REQUIRED)
-
-
-
-add_executable(main src/main.cpp)
-target_link_libraries(main PRIVATE casadi::casadi)
-target_link_libraries(main PRIVATE Eigen3::Eigen)
-
-
-file(GLOB CASADI_DLLS "${CASADI_SDK_ROOT}/*.dll")
-file(COPY ${CASADI_DLLS} DESTINATION "${CMAKE_BINARY_DIR}")
-
-
-
+set(LAB_SDK "E:/software/UR5e_MuJoCo_Lab" CACHE PATH "MuJoCo and GLFW archive root")
+set(MUJOCO_ROOT "${LAB_SDK}/mujoco")
+set(GLFW_ROOT "${LAB_SDK}/glfw/glfw-3.5.1.bin.WIN64")
 if(MSVC)
-    target_compile_options(main PRIVATE /W4)
+    set(GLFW_BIN "${GLFW_ROOT}/lib-vc2022")
+    set(GLFW_LINK "${GLFW_BIN}/glfw3dll.lib")
+    set(MUJOCO_LINK "${MUJOCO_ROOT}/lib/mujoco.lib")
 else()
-    target_compile_options(main PRIVATE -Wall -Wextra -Wpedantic)
+    set(GLFW_BIN "${GLFW_ROOT}/lib-mingw-w64")
+    set(GLFW_LINK "${GLFW_BIN}/libglfw3dll.a")
+    set(MUJOCO_LINK "${MUJOCO_ROOT}/bin/mujoco.dll")
 endif()
+
+add_executable(ur5e_demo src/main.cpp src/support/viewer.cpp)
+target_compile_definitions(ur5e_demo PRIVATE
+    UR5E_SCENE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/models/ur5e/scene.xml")
+target_compile_features(ur5e_demo PRIVATE cxx_std_17)
+target_include_directories(ur5e_demo SYSTEM PRIVATE
+    "${MUJOCO_ROOT}/include" "${GLFW_ROOT}/include")
+target_link_libraries(ur5e_demo PRIVATE "${MUJOCO_LINK}" "${GLFW_LINK}")
+if(MSVC)
+    target_compile_options(ur5e_demo PRIVATE /W4)
+else()
+    target_compile_options(ur5e_demo PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+set_target_properties(ur5e_demo PROPERTIES RUNTIME_OUTPUT_DIRECTORY "$<1:${CMAKE_CURRENT_BINARY_DIR}>")
+configure_file("${MUJOCO_ROOT}/bin/mujoco.dll" mujoco.dll COPYONLY)
+configure_file("${GLFW_BIN}/glfw3.dll" glfw3.dll COPYONLY)

@@ -229,7 +229,7 @@ void runViewer(Ur5e& arm, const char* preview, ControlStep control) {
 
 int showUr5e(int argc, char** argv, ControlStep control) {
     try {
-        const char* scene = argc > 1 ? argv[1] : "universal_robots_ur5e/scene.xml";
+        const char* scene = argc > 1 ? argv[1] : UR5E_SCENE_PATH;
         const std::string mode = argc > 2 ? argv[2] : "";
         Ur5e arm(scene);
         if (mode == "--info") {
