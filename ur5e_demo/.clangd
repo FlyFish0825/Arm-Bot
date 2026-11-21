@@ -1,0 +1,4 @@
+CompileFlags:
+  CompilationDatabase: 'E:/software/UR5e_MuJoCo_Lab/cpp_demo_build'
+  # Search Clang's stddef.h before w64devkit's CRT wrapper.
+  Add: [-isystem, 'D:/Clangd/clangd_20.1.8/lib/clang/20/include']

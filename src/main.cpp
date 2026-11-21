@@ -313,7 +313,7 @@ int main() {
     cout << "添加重力后的连杆质心线加速度:\n";
     vector<SX> a_com_with_gravity(3);
     for(int i = 0; i < 3; i++) {
-        a_com_with_gravity[i] = a_com_links_eval[i] - DM{toSX(gravity_vector)};
+        a_com_with_gravity[i] = a_com_links[i] - toSX(gravity_vector);
     }
     Function f_a_com_with_gravity = Function("f_a_com_with_gravity", {q, dq, ddq}, {a_com_with_gravity[0], a_com_with_gravity[1], a_com_with_gravity[2]});
     vector<DM> a_com_with_gravity_eval = f_a_com_with_gravity(vector<DM>{DM{q_state}, DM{dq_state}, DM{ddq_state}});
@@ -410,11 +410,11 @@ int main() {
 
 
 
-    Function f_tau_vec = Function("f_tau_vec", {q, dq, ddq}, {tau[0], tau[1], tau[2]});
+    Function f_tau_vec = Function("f_tau_vec", {q, dq, ddq}, {tau_vec});
     vector<DM> tau_eval = f_tau_vec(vector<DM>{DM{q_state}, DM{dq_state}, DM{ddq_state}});
     cout << "\n关节力矩:\n";
     for(int i = 0; i < 3; i++) {
-        cout << "Joint " << i+1 << " torque:\n" << tau_eval[i] << endl;
+        cout << "Joint " << i+1 << " torque:\n" << tau_eval[0](i) << endl;
     }
 
 
@@ -424,7 +424,7 @@ int main() {
     DM zero    = DM::zeros(3,1);
 
     auto RNEA = [&](const DM &q_in, const DM &dq_in, const DM &ddq_in) -> DM {
-      return f_tau_vec(vector<DM>{q_in, dq_in, ddq_in});
+      return f_tau_vec(vector<DM>{q_in, dq_in, ddq_in})[0];
     };
 
     // 重力补偿力矩
@@ -460,5 +460,26 @@ int main() {
 
 
 
+
+    //计算解析式  M(q) 矩阵
+    // 一次性生成惯性矩阵的符号表达式
+    SX M_symbolic = jacobian(tau_vec, ddq);
+
+
+    // 符号简化
+    M_symbolic = SX::simplify(M_symbolic);
+
+    // 创建只依赖关节角 q 的函数
+    Function f_M("f_M", {q}, {M_symbolic});
+
+    // 代入当前关节角度
+    DM M_eval = f_M(DM{q_state})[0];
+
+    cout << "M(q):\n" << M_eval << endl;
+
+
+
+
     return 0;
 }
+
