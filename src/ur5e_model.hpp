@@ -122,7 +122,7 @@ private:
         LinkInertiaModel out;
         out.mass_kg       = in.mass_kg;
         out.com_m         = makeVec3(in.com_m);
-        out.inertia_kg_m2 = R * diag.asDiagonal() * R.transpose();
+        out.inertia_kg_m2 = R * diag.asDiagonal() * R.transpose();  //局部连杆坐标系的转动惯量矩阵
         return out;
     }
 };
