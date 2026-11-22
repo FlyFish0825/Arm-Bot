@@ -1,5 +1,6 @@
 #include "support/viewer.hpp"
 #include <Eigen/Dense>
+#include <array>
 #include <casadi/casadi.hpp>
 #include <cmath>
 #include <iostream>
@@ -67,9 +68,31 @@ void control(Ur5e& arm, Mode mode) {
     Eigen::Map<const Vector6d> q_curr(state.q.data());
     Eigen::Map<const Vector6d> dq_curr(state.dq.data());
 
+    // 2. 正运动学：计算末端位姿 T_0e、关节原点 p_joints 和关节转轴方向 z_axes
     fk = forwardKinematics(q_curr, robot);
 
+    //RNEA 算法：计算 M、C_dq、G
+    Vector6d G = rnea(q_curr, Vector6d::Zero(), Vector6d::Zero(), robot); // 计算 G
+
+    Vector6d C_dq = rnea(q_curr, dq_curr, Vector6d::Zero(), robot) - G; // 计算 C_dq
+
+   
+    // 3. 计算 M 矩阵：利用 RNEA 算法逐列计算
+    //这个没有加armature
+    Matrix6d M = Matrix6d::Zero();
+    for(int i = 0; i < 6; i++) {
+        M.col(i) = rnea(q_curr, Vector6d::Zero(), Vector6d::Unit(i), robot) - G; // 计算 M 的第 i 列
+    }
+    // cout << "G: " << G.transpose() << endl;
+    // cout << "C_dq: " << C_dq.transpose() << endl;
+    // cout << "M: " << endl << M << endl;
     
+    //加armature
+    // M.diagonal().array() += robot.joint_armature_kg_m2;
+    // cout <<"M+armature:"<< endl << M << endl;
+
+
+
 
     auto q_ref = arm.home();
     q_ref[1] += 0.35 * std::sin(state.time);  // J2 oscillates +/-0.35 rad.
@@ -162,30 +185,60 @@ Vector6d rnea(const Vector6d &q, const Vector6d &dq, const Vector6d &ddq,const u
     Eigen::Isometry3d T_current = Eigen::Isometry3d::Identity();
 
 
+    Vector3d vel_w = Eigen::Vector3d::Zero();
+    Vector3d acc  = -model.gravity_world;
+    Vector3d acc_w = Eigen::Vector3d::Zero();
+    Eigen::Vector3d p_prev = Eigen::Vector3d::Zero();
+
+
+    std::array<Vector3d, 6> z_i; // 各关节转轴在基坐标系下的方向
+    std::array<Vector3d, 6> p_i; // 各关节原点在基坐标系下的空间坐标
+    std::array<Vector3d, 6> pc_i; // 各连杆质心在基坐标系下的空间坐标
+    std::array<Vector3d, 6> f_i; // 各连杆在基坐标系下的受力
+    std::array<Vector3d, 6> n_i; // 各连杆在基坐标系下的受力矩
+
     // 2. 逐连杆递推计算 T_0i、关节原点 p_joints 和关节转轴方向 z_axes
     for (int i = 0; i < 6; ++i) {
         // 构造当前关节绕局部转轴旋转 q[i] 的齐次变换
         Eigen::Isometry3d T_joint = Eigen::Isometry3d::Identity();
-        Vector3d vel  = Eigen::Vector3d::Zero();
-        Vector3d vel_w = Eigen::Vector3d::Zero();
-        Vector3d acc  = Eigen::Vector3d::Zero();
-        Vector3d acc_w = Eigen::Vector3d::Zero();
+
         T_joint.linear() = Eigen::AngleAxisd(q[i], model.joints[i].axis_in_link).toRotationMatrix();
-
+        T_current = T_current *  model.joints[i].T_parent_to_link * T_joint;
         // 递推公式：T_0^i = T_0^{i-1} * T_{i-1, i_fixed} * T_{joint}(q_i)
-        T_current =  model.joints[i].T_parent_to_link * T_joint;
-        auto p_i = T_current.translation();
-        auto z_i = T_current.linear() * model.joints[i].axis_in_link;
-
-
-        vel_w = vel_w + dq[i] * z_i;
-        acc_w = acc_w + ddq[i] * z_i + dq[i] * vel_w.cross(z_i);
+        p_i[i] = T_current.translation();
+        Eigen::Vector3d r = p_i[i] - p_prev;
+        pc_i[i] = T_current.translation() + T_current.linear() * model.joints[i].link.com_m;
+        z_i[i] =  T_current.linear() * model.joints[i].axis_in_link;
         
-        acc = acc + acc_w.cross(p_i) + vel_w.cross(vel_w.cross(p_i));
 
+        acc = acc + acc_w.cross(r) + vel_w.cross(vel_w.cross(r));
 
+        vel_w = vel_w + dq[i] * z_i[i];
+      
 
+        acc_w = acc_w + ddq[i] * z_i[i] + dq[i] * vel_w.cross(z_i[i]);
+        p_prev = p_i[i];
+
+        // 计算关节力矩
+        f_i[i] = model.joints[i].link.mass_kg * (acc + acc_w.cross(T_current.linear() * model.joints[i].link.com_m) 
+                + vel_w.cross(vel_w.cross(T_current.linear() * model.joints[i].link.com_m)));
+        auto I = T_current.linear() * model.joints[i].link.inertia_kg_m2 * T_current.linear().transpose();
+        n_i[i] = I * acc_w + vel_w.cross(I * vel_w) ;
     }
 
+    Vector3d f_next = Eigen::Vector3d::Zero();
+    Vector3d n_next = Eigen::Vector3d::Zero();
+    for(int i = 5; i >= 0; --i) {
+
+      
+      if(i!=5){
+        n_next = n_i[i] + n_next + ( pc_i[i]- p_i[i] ).cross(f_i[i]) + (p_i[i+1]- p_i[i]).cross(f_next);
+      }
+      else{
+        n_next = n_i[i] + n_next + ( pc_i[i]- p_i[i] ).cross(f_i[i]);
+      }
+    f_next = f_i[i] + f_next;
+    tau[i] = z_i[i].dot(n_next);
+    }
     return tau;
 }
