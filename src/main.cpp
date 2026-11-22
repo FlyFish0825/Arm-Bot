@@ -16,6 +16,13 @@ const ur5e::UR5eModel robot;
 // 2. 动态状态：单独定义，运行过程中随时修改
 Eigen::Isometry3d T_0e = Eigen::Isometry3d::Identity();  // 末端在基座系下的位姿
 
+Matrix6d J = Matrix6d::Zero(); // 关节空间质量矩阵
+
+// 3. 动力学三大项 (M * ddq + C_dq + G = tau)
+Matrix6d M = Matrix6d::Zero();                          // 6x6 质量/惯量矩阵
+Vector6d C_dq = Vector6d::Zero();                       // 6x1 科氏力与离心力项
+Vector6d G = Vector6d::Zero();                          // 6x1 重力补偿力矩
+Vector6d tau = Vector6d::Zero();                        // 6x1 最终输出的关节驱动力矩
 
 // 存储 6 个连杆相对于基坐标系的位姿
 struct FKResult {
@@ -33,8 +40,22 @@ FKResult fk;
 
 
 
+
 // 正运动学函数声明
 FKResult forwardKinematics(const Vector6d& q, const ur5e::UR5eModel& model);
+
+//利用外积公式数值构造 
+Matrix6d computeJacobian(const FKResult& fk);
+
+
+// 数值 RNEA 算法：O(n) 复杂度直接算出驱动力矩
+Vector6d rnea(const Vector6d &q, const Vector6d &dq, const Vector6d &ddq,const ur5e::UR5eModel &model);
+
+// 正向动力学函数：M * ddq + C_dq + G = tau
+// M * ddq = tau - C_dq - G  --> 利用 Eigen LDLT 分解数值极快
+inline Vector6d forwardDynamics(const Matrix6d& M, const Vector6d& C_dq, const Vector6d& G, const Vector6d& tau) {
+    return M.ldlt().solve(tau - C_dq - G);
+}
 
 
 
@@ -44,6 +65,7 @@ void control(Ur5e& arm, Mode mode) {
 
      // 1. 声明零拷贝映射（把 MuJoCo 的 std::array 映射为 Eigen 向量）
     Eigen::Map<const Vector6d> q_curr(state.q.data());
+    Eigen::Map<const Vector6d> dq_curr(state.dq.data());
 
     fk = forwardKinematics(q_curr, robot);
 
@@ -106,3 +128,28 @@ FKResult forwardKinematics(const Vector6d& q, const ur5e::UR5eModel& model)
 
 
 }
+
+
+//利用外积公式数值构造 
+Matrix6d computeJacobian(const FKResult& fk)
+{
+
+    Matrix6d result = Matrix6d::Zero();
+
+    for(int i = 0; i < 6; ++i) {
+        // 线速度部分：v_i = z_i-1 x (p_e - p_i-1)
+        Eigen::Vector3d v_i = fk.z_axes[i].cross(fk.T_0e.translation() - fk.p_joints[i]);
+        result.block<3,1>(0,i) = v_i;
+
+        // 角速度部分：w_i = z_i-1
+        result.block<3,1>(3,i) = fk.z_axes[i];
+    }
+
+
+
+    return result;
+
+
+}
+
+
