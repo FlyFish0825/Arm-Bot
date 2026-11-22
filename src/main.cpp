@@ -153,3 +153,39 @@ Matrix6d computeJacobian(const FKResult& fk)
 }
 
 
+// 数值 RNEA 算法：O(n) 复杂度直接算出驱动力矩
+Vector6d rnea(const Vector6d &q, const Vector6d &dq, const Vector6d &ddq,const ur5e::UR5eModel &model)
+{
+    Vector6d tau = Vector6d::Zero();
+    
+    // 1. 基座初始变换（若 MJCF 中 base 节点有固定旋转如 quat="0 0 0 -1"，可在此初始化为 model.T_base）
+    Eigen::Isometry3d T_current = Eigen::Isometry3d::Identity();
+
+
+    // 2. 逐连杆递推计算 T_0i、关节原点 p_joints 和关节转轴方向 z_axes
+    for (int i = 0; i < 6; ++i) {
+        // 构造当前关节绕局部转轴旋转 q[i] 的齐次变换
+        Eigen::Isometry3d T_joint = Eigen::Isometry3d::Identity();
+        Vector3d vel  = Eigen::Vector3d::Zero();
+        Vector3d vel_w = Eigen::Vector3d::Zero();
+        Vector3d acc  = Eigen::Vector3d::Zero();
+        Vector3d acc_w = Eigen::Vector3d::Zero();
+        T_joint.linear() = Eigen::AngleAxisd(q[i], model.joints[i].axis_in_link).toRotationMatrix();
+
+        // 递推公式：T_0^i = T_0^{i-1} * T_{i-1, i_fixed} * T_{joint}(q_i)
+        T_current =  model.joints[i].T_parent_to_link * T_joint;
+        auto p_i = T_current.translation();
+        auto z_i = T_current.linear() * model.joints[i].axis_in_link;
+
+
+        vel_w = vel_w + dq[i] * z_i;
+        acc_w = acc_w + ddq[i] * z_i + dq[i] * vel_w.cross(z_i);
+        
+        acc = acc + acc_w.cross(p_i) + vel_w.cross(vel_w.cross(p_i));
+
+
+
+    }
+
+    return tau;
+}
