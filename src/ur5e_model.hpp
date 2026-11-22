@@ -29,7 +29,7 @@ struct Params {
 
 //起一个别名，方便后续写 Eigen 变量
 inline constexpr std::size_t dof = ur5e_params::dof;
-using Vector6d = Eigen::Matrix<double, dof, 1>;
+using Vector6d = Eigen::Matrix<double, dof, 1>;       
 using Matrix6d = Eigen::Matrix<double, dof, dof>;  // 算 6x6 雅可比矩阵时直接用
 
 
