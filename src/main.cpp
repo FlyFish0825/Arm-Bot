@@ -72,7 +72,7 @@ void control(Ur5e& arm, Mode mode) {
     fk = forwardKinematics(q_curr, robot);
 
     //RNEA 算法：计算 M、C_dq、G
-    Vector6d G = rnea(q_curr, Vector6d::Zero(), Vector6d::Zero(), robot); // 计算 G
+    Vector6d G_own  = rnea(q_curr, Vector6d::Zero(), Vector6d::Zero(), robot); // 计算 G
 
     Vector6d C_dq = rnea(q_curr, dq_curr, Vector6d::Zero(), robot) - G; // 计算 C_dq
 
@@ -86,7 +86,7 @@ void control(Ur5e& arm, Mode mode) {
     // cout << "G: " << G.transpose() << endl;
     // cout << "C_dq: " << C_dq.transpose() << endl;
     // cout << "M: " << endl << M << endl;
-    
+
     //加armature
     // M.diagonal().array() += robot.joint_armature_kg_m2;
     // cout <<"M+armature:"<< endl << M << endl;
@@ -95,18 +95,31 @@ void control(Ur5e& arm, Mode mode) {
 
 
     auto q_ref = arm.home();
-    q_ref[1] += 0.35 * std::sin(state.time);  // J2 oscillates +/-0.35 rad.
+    Joints dq_ref{};    // 全 0
+    Joints ddq_ref{};   // 全 0
+
+    const double A = 0.35;
+    const double w = 10.0;
+
+    q_ref[1]   += A * std::sin(w * state.time);
+    dq_ref[1]   = A * w * std::cos(w * state.time);
+    ddq_ref[1]  = -A * w * w * std::sin(w * state.time);
+
+
 
     if (mode == Mode::Position) {
         arm.stepPosition(q_ref);
         return;
     }
 
-    auto tau = arm.gravity();
-    for (std::size_t i = 0; i < tau.size(); ++i) {
-        tau[i] += 60.0 * (q_ref[i] - state.q[i]) - 12.0 * state.dq[i];
-    }
-    arm.stepTorque(tau);
+    Joints tau_out; 
+    for (int i = 0; i < 6; ++i) {
+    tau_out[i] = G_own[i]
+               + 2000.0 * (q_ref[i] - q_curr[i])
+               + 500.0 * (dq_ref[i] -dq_curr[i]);
+    } 
+
+    arm.stepTorque(tau_out);
 }
 
 int main(int argc, char** argv) {
