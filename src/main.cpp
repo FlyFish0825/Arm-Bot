@@ -72,7 +72,7 @@ void control(Ur5e& arm, Mode mode) {
     fk = forwardKinematics(q_curr, robot);
 
     //RNEA 算法：计算 M、C_dq、G
-    Vector6d G_own  = rnea(q_curr, Vector6d::Zero(), Vector6d::Zero(), robot); // 计算 G
+    Vector6d G  = rnea(q_curr, Vector6d::Zero(), Vector6d::Zero(), robot); // 计算 G
 
     Vector6d C_dq = rnea(q_curr, dq_curr, Vector6d::Zero(), robot) - G; // 计算 C_dq
 
@@ -114,7 +114,7 @@ void control(Ur5e& arm, Mode mode) {
 
     Joints tau_out; 
     for (int i = 0; i < 6; ++i) {
-    tau_out[i] = G_own[i]
+    tau_out[i] = G[i]
                + 2000.0 * (q_ref[i] - q_curr[i])
                + 500.0 * (dq_ref[i] -dq_curr[i]);
     } 
