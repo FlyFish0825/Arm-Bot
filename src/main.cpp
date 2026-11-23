@@ -58,8 +58,7 @@ inline Vector6d forwardDynamics(const Matrix6d& M, const Vector6d& C_dq, const V
     return M.ldlt().solve(tau - C_dq - G);
 }
 
-
-
+bool inverseKinematics(const Eigen::Isometry3d &T_target,const Vector6d &q_init, Vector6d &q_result,const ur5e::UR5eModel &model);
 
 void control(Ur5e& arm, Mode mode) {
     const auto state = arm.state();
@@ -254,4 +253,101 @@ Vector6d rnea(const Vector6d &q, const Vector6d &dq, const Vector6d &ddq,const u
     tau[i] = z_i[i].dot(n_next);
     }
     return tau;
+}
+
+bool inverseKinematics(const Eigen::Isometry3d &T_target,const Vector6d &q_init, Vector6d &q_result,const ur5e::UR5eModel &model) {
+  // 1. 初始化参数
+  Vector6d q = q_init;
+
+  const int max_iter = 200;
+  const double pos_tol = 1e-4; // 位置误差 0.1 mm
+  const double rot_tol = 1e-3; // 姿态误差 0.001 rad
+  const double lambda = 0.02;  // 阻尼系数
+  const double max_step = 0.2; // 每次最大关节变化量 rad
+
+  Matrix6d I = Matrix6d::Identity();
+
+  // 2. 迭代求解
+  for (int i = 0; i < max_iter; ++i) {
+
+    // 正运动学
+    FKResult fk = forwardKinematics(q, model);
+    Eigen::Isometry3d T_current = fk.T_0e;
+
+    // 3. 计算末端位置误差（基座坐标系）
+    Vector3d e_pos = T_target.translation() - T_current.translation();
+
+    // 4. 计算末端姿态误差（基座坐标系）
+    Matrix3d R_error = T_target.linear() * T_current.linear().transpose();
+
+    Eigen::AngleAxisd aa(R_error);
+
+    Vector3d e_rot = aa.angle() * aa.axis();
+
+    // 5. 判断是否收敛
+    if (e_pos.norm() < pos_tol && e_rot.norm() < rot_tol) {
+      q_result = q;
+      return true;
+    }
+
+    // 6. 构造六维位姿误差
+    Vector6d error;
+    error.head<3>() = e_pos;
+    error.tail<3>() = e_rot;
+
+    // 7. 计算雅可比矩阵
+    Matrix6d J = computeJacobian(fk);
+
+    // 8. 阻尼最小二乘求解关节增量
+    // dq = J^T * (J*J^T + lambda^2*I)^-1 * error
+    Matrix6d A = J * J.transpose() + lambda * lambda * I;
+
+    Vector6d dq = J.transpose() * A.ldlt().solve(error);
+
+    // 9. 限制每次迭代的最大关节变化量
+    double step = dq.cwiseAbs().maxCoeff();
+
+    if (step > max_step) {
+      dq *= max_step / step;
+    }
+
+    // 10. 回溯搜索，避免迭代过程中误差增大
+    double alpha = 1.0;
+
+    double cost = e_pos.squaredNorm() + 0.09 * e_rot.squaredNorm();
+
+    bool accepted = false;
+
+    for (int j = 0; j < 10; ++j) {
+
+      Vector6d q_new = q + alpha * dq;
+
+      FKResult fk_new = forwardKinematics(q_new, model);
+
+      Vector3d pos_err = T_target.translation() - fk_new.T_0e.translation();
+
+      Matrix3d R_err = T_target.linear() * fk_new.T_0e.linear().transpose();
+
+      Eigen::AngleAxisd aa_new(R_err);
+      Vector3d rot_err = aa_new.angle() * aa_new.axis();
+
+      double cost_new = pos_err.squaredNorm() + 0.09 * rot_err.squaredNorm();
+
+      if (cost_new < cost) {
+        q = q_new;
+        accepted = true;
+        break;
+      }
+
+      alpha *= 0.5;
+    }
+
+    if (!accepted) {
+      break;
+    }
+  }
+
+  // 11. 未收敛，返回最后一次迭代结果
+  q_result = q;
+  return false;
 }
