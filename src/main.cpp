@@ -263,6 +263,7 @@ bool inverseKinematics(const Eigen::Isometry3d &T_target,const Vector6d &q_init,
   const double pos_tol = 1e-4; // 位置误差 0.1 mm
   const double rot_tol = 1e-3; // 姿态误差 0.001 rad
   const double lambda = 0.02;  // 阻尼系数
+  const double rot_weight = 0.3; // 姿态误差权重，和回溯代价保持一致
   const double max_step = 0.2; // 每次最大关节变化量 rad
 
   Matrix6d I = Matrix6d::Identity();
@@ -290,19 +291,21 @@ bool inverseKinematics(const Eigen::Isometry3d &T_target,const Vector6d &q_init,
       return true;
     }
 
-    // 6. 构造六维位姿误差
+    // 6. 构造六维位姿误差，姿态项按 rot_weight 加权
     Vector6d error;
     error.head<3>() = e_pos;
-    error.tail<3>() = e_rot;
+    error.tail<3>() = rot_weight * e_rot;
 
-    // 7. 计算雅可比矩阵
+    // 7. 计算雅可比矩阵，并对旋转行施加同样的权重
     Matrix6d J = computeJacobian(fk);
+    Matrix6d J_weighted = J;
+    J_weighted.bottomRows<3>() = rot_weight * J.bottomRows<3>();
 
     // 8. 阻尼最小二乘求解关节增量
-    // dq = J^T * (J*J^T + lambda^2*I)^-1 * error
-    Matrix6d A = J * J.transpose() + lambda * lambda * I;
+    // dq = Jw^T * (Jw*Jw^T + lambda^2*I)^-1 * ew
+    Matrix6d A = J_weighted * J_weighted.transpose() + lambda * lambda * I;
 
-    Vector6d dq = J.transpose() * A.ldlt().solve(error);
+    Vector6d dq = J_weighted.transpose() * A.ldlt().solve(error);
 
     // 9. 限制每次迭代的最大关节变化量
     double step = dq.cwiseAbs().maxCoeff();
@@ -314,7 +317,8 @@ bool inverseKinematics(const Eigen::Isometry3d &T_target,const Vector6d &q_init,
     // 10. 回溯搜索，避免迭代过程中误差增大
     double alpha = 1.0;
 
-    double cost = e_pos.squaredNorm() + 0.09 * e_rot.squaredNorm();
+    double cost = e_pos.squaredNorm()
+                + rot_weight * rot_weight * e_rot.squaredNorm();
 
     bool accepted = false;
 
@@ -331,7 +335,8 @@ bool inverseKinematics(const Eigen::Isometry3d &T_target,const Vector6d &q_init,
       Eigen::AngleAxisd aa_new(R_err);
       Vector3d rot_err = aa_new.angle() * aa_new.axis();
 
-      double cost_new = pos_err.squaredNorm() + 0.09 * rot_err.squaredNorm();
+      double cost_new = pos_err.squaredNorm()
+                      + rot_weight * rot_weight * rot_err.squaredNorm();
 
       if (cost_new < cost) {
         q = q_new;
