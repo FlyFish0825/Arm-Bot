@@ -5,7 +5,7 @@
 //   1. 正运动学 forwardKinematics
 //   2. 几何雅可比 computeJacobian
 //   3. 牛顿-欧拉递推 rnea
-//   4. 阻尼最小二乘逆运动学 inverseKinematics
+//   4. 阻尼最小二乘逆运动学（固定/自适应/逐奇异值三种阻尼模式 + 多初值管理器）
 //   5. 演示用关节位置/力矩控制 control
 //
 // 坐标系约定：
@@ -20,6 +20,8 @@
 #include <casadi/casadi.hpp>
 #include <cmath>
 #include <iostream>
+#include <limits>
+#include <random>
 #include "ur5e_model.hpp"
 
 
@@ -77,12 +79,75 @@ inline Vector6d forwardDynamics(const Matrix6d& M, const Vector6d& C_dq, const V
     return M.ldlt().solve(tau - C_dq - G);
 }
 
-// DLS 逆运动学：
+// ============================================================================
+// 阻尼最小二乘逆运动学（DLS IK），三种阻尼模式共用同一套主循环
+//
+//   IKMode::FixedDLS     方案一：固定阻尼 + LDLT，计算量最小
+//   IKMode::AdaptiveDLS  方案二：最小奇异值决定全局阻尼 + SVD
+//   IKMode::SelectiveDLS 方案三：逐奇异值阻尼 + SVD
+//
+// 输入：
 //   T_target : 底座坐标系下的“工具点”目标位姿（不是世界系，也不是法兰系）
 //   q_init   : 迭代初值
-//   q_result : 输出解
-//   返回 true 表示位姿误差进入容差；false 表示未收敛，q_result 是最后一次迭代结果。
-bool inverseKinematics(const Eigen::Isometry3d &T_target,const Vector6d &q_init, Vector6d &q_result,const ur5e::UR5eModel &model);
+//   q_result : 输出解（未收敛时为最后一次迭代结果）
+//   mode     : 用哪种阻尼模式
+//   params   : 迭代参数，默认值即原来写死在函数里的常量
+//   返回 IKStatus：Converged 表示进入容差，其余表示具体的失败原因。
+// ============================================================================
+
+// 三种阻尼模式
+enum class IKMode
+{
+  FixedDLS,      // 固定阻尼 + LDLT
+  AdaptiveDLS,   // 最小奇异值自适应阻尼 + SVD
+  SelectiveDLS   // 逐奇异值阻尼 + SVD
+};
+
+// 单次求解的退出状态。失败原因供多初值管理器分流：
+// MaxIterations 值得续算；LineSearchFailed 已经卡死，续算无意义。
+enum class IKStatus
+{
+  Converged,         // 位姿误差进入容差
+  MaxIterations,     // 迭代次数用完
+  LineSearchFailed,  // 回溯找不到下降步，卡在局部极小
+  NumericalFailure   // LDLT/SVD 求解失败或增量非有限
+};
+
+// 三种模式共用的迭代参数
+struct IKParams
+{
+  int max_iter = 200;              // 外层最大迭代次数（暖启动/随机初值共用）
+  int max_backtrack = 10;          // 回溯折半次数
+  double pos_tol = 1e-4;           // 位置收敛容差 0.1 mm
+  double rot_tol = 1e-3;           // 姿态收敛容差 0.001 rad
+  double rot_weight = 0.3;         // 姿态误差权重
+
+  double fixed_lambda = 0.02;      // 方案一：固定阻尼系数
+  double sigma_threshold = 0.05;   // 方案二/三：奇异值阈值
+  double lambda_max = 0.03;        // 方案二/三：最大阻尼
+  double max_step = 0.2;           // 单次迭代最大关节变化量 rad
+
+  // 多初值管理器专用
+  int warm_recover_iter = 500;     // 暖启动“次数用完”后续算的迭代上限
+  int random_seeds = 8;            // 随机初值个数
+  Vector6d select_weight = Vector6d::Ones();  // 选解距离权重 w_i
+};
+
+IKStatus inverseKinematics(const Eigen::Isometry3d &T_target, const Vector6d &q_init, Vector6d &q_result,
+                           const ur5e::UR5eModel &model,
+                           IKMode mode = IKMode::FixedDLS, const IKParams &params = IKParams{});
+
+// 多初值 IK 管理器：
+//   1. 暖启动（1 个初值）优先；
+//   2. 按失败原因分流：MaxIterations 续算到 warm_recover_iter，其余直接进随机池；
+//   3. 随机初值池按各关节对称限位采样 random_seeds 个；
+//   4. 多个成功解里选离 q_current 最近的一个，避免关节突然大跳变。
+// q_warm 为上一次成功的关节解，q_current 为当前关节角（选解基准）。
+// rng 由调用方提供并固定种子，保证可复现。
+IKStatus inverseKinematicsMultiStart(const Eigen::Isometry3d &T_target, const Vector6d &q_warm,
+                                     const Vector6d &q_current, Vector6d &q_result,
+                                     const ur5e::UR5eModel &model, std::mt19937 &rng,
+                                     IKMode mode = IKMode::FixedDLS, const IKParams &params = IKParams{});
 
 // 演示控制入口：viewer 每个仿真步都会调用一次。
 // Position 模式：把关节角目标交给 MuJoCo 的位置执行器；
@@ -366,115 +431,165 @@ Vector6d rnea(const Vector6d &q, const Vector6d &dq, const Vector6d &ddq,
 // ============================================================================
 // 阻尼最小二乘逆运动学（DLS IK）
 //
-// 输入：
-//   T_target : 底座系下的工具点目标位姿（必须是工具点，不是法兰；不是世界系）
-//   q_init   : 迭代初值
-// 输出：
-//   q_result : 求解结果
-//   bool     : true = 进入位姿容差；false = 未收敛，q_result 为最后一次迭代值
-//
-// 每次迭代：
-//   e_p = p_target - p_current
-//   e_R = Log(R_target * R_current^T)       // 基座系姿态误差
-//   e_w = [e_p; w_r * e_R]
-//   J_w = [J_v; w_r * J_w]
-//   dq  = J_w^T (J_w J_w^T + lambda^2 I)^-1 e_w
+// 三种阻尼模式共用同一套误差计算、步长限制和回溯搜索，只有关节增量的求解方式不同：
+//   FixedDLS     : 固定 lambda，LDLT 解 dq = J^T (J J^T + lambda^2 I)^-1 e
+//   AdaptiveDLS  : 最小奇异值决定全局 lambda，SVD 形式
+//   SelectiveDLS : 每个奇异方向独立 lambda，SVD 形式
 //
 // 说明：
+//   - 方案二/三用 SVD 不是因为必须，而是因为要读奇异值；
+//     固定 lambda 时 LDLT 最省，三种写法在数学上是同一个阻尼伪逆；
 //   - 目标点和雅可比都使用 T_0e（工具点），保证一致性；
-//   - 姿态误差和雅可比旋转行都乘 w_r，和回溯代价保持同一权重；
+//   - 姿态误差和雅可比旋转行都乘 rot_weight，和回溯代价保持同一权重；
 //   - 当前实现暂未检查关节限位，接入控制前应补充；
 //   - 姿态误差接近 π 时轴符号可能不唯一，这是 angle-axis 表示的固有问题。
 // ============================================================================
-bool inverseKinematics(const Eigen::Isometry3d &T_target,const Vector6d &q_init, Vector6d &q_result,const ur5e::UR5eModel &model) {
-  // 1. 初始化参数
+IKStatus inverseKinematics(const Eigen::Isometry3d &T_target, const Vector6d &q_init, Vector6d &q_result,
+                           const ur5e::UR5eModel &model, IKMode mode, const IKParams &params)
+{
   Vector6d q = q_init;
 
-  const int max_iter = 200;    // 最大外层迭代次数
-  const double pos_tol = 1e-4; // 位置误差 0.1 mm
-  const double rot_tol = 1e-3; // 姿态误差 0.001 rad
-  const double lambda = 0.02;  // DLS 阻尼系数，抑制奇异位形附近的大步长
-  const double rot_weight = 0.3; // 姿态误差权重，和回溯代价保持一致
-  const double max_step = 0.2; // 每次最大关节变化量 rad
+  // 0. 默认失败原因：迭代次数用完；break 时再覆盖成具体原因
+  IKStatus status = IKStatus::MaxIterations;
 
-  Matrix6d I = Matrix6d::Identity();
+  // 1. 初始正运动学（迭代中复用，回溯成功后更新）
+  FKResult fk = forwardKinematics(q, model);
 
-  // 2. 迭代求解
-  for (int i = 0; i < max_iter; ++i) {
+  for (int iter = 0; iter < params.max_iter; ++iter) {
 
-    // 2.1 当前关节角对应的正运动学
-    FKResult fk = forwardKinematics(q, model);
-    Eigen::Isometry3d T_current = fk.T_0e;
+    // 2. 位姿误差（基座系）
+    //    e_R = Log(R_target * R_current^T)，旋转向量即基座系下的角速度方向
+    Vector3d e_pos = T_target.translation() - fk.T_0e.translation();
 
-    // 2.2 位置误差（基座系）
-    Vector3d e_pos = T_target.translation() - T_current.translation();
-
-    // 2.3 姿态误差（基座系）
-    //     R_target * R_current^T 是“把当前姿态转到目标姿态”的旋转；
-    //     它的旋转向量正好可以当作基座系下的角速度方向。
-    Matrix3d R_error = T_target.linear() * T_current.linear().transpose();
-
-    Eigen::AngleAxisd aa(R_error);
-
+    Eigen::AngleAxisd aa(T_target.linear() * fk.T_0e.linear().transpose());
     Vector3d e_rot = aa.angle() * aa.axis();
 
-    // 2.4 收敛判断：位置和姿态分别设容差
-    if (e_pos.norm() < pos_tol && e_rot.norm() < rot_tol) {
+    // 3. 代价（位置 1，姿态 rot_weight）与收敛判断
+    const double pos_sq = e_pos.squaredNorm();
+    const double rot_sq = e_rot.squaredNorm();
+    const double cost = pos_sq + params.rot_weight * params.rot_weight * rot_sq;
+
+    if (pos_sq < params.pos_tol * params.pos_tol &&
+        rot_sq < params.rot_tol * params.rot_tol) {
       q_result = q;
-      return true;
+      return IKStatus::Converged;
     }
 
-    // 2.5 构造加权误差：姿态项乘 rot_weight，使量纲/权重一致
+    // 4. 加权误差与加权雅可比，旋转行和姿态误差用同一个权重
     Vector6d error;
     error.head<3>() = e_pos;
-    error.tail<3>() = rot_weight * e_rot;
+    error.tail<3>() = params.rot_weight * e_rot;
 
-    // 2.6 几何雅可比，并对旋转行施加同样的权重
     Matrix6d J = computeJacobian(fk);
-    Matrix6d J_weighted = J;
-    J_weighted.bottomRows<3>() = rot_weight * J.bottomRows<3>();
+    J.bottomRows<3>() *= params.rot_weight;
 
-    // 2.7 DLS 求解关节增量
-    //     dq = Jw^T * (Jw*Jw^T + lambda^2*I)^-1 * ew
-    //     lambda 用来抑制奇异位形附近的大关节速度。
-    Matrix6d A = J_weighted * J_weighted.transpose() + lambda * lambda * I;
+    // 5. 按模式求关节增量
+    Vector6d dq = Vector6d::Zero();
+    bool solved = false;
 
-    Vector6d dq = J_weighted.transpose() * A.ldlt().solve(error);
+    switch (mode) {
+    case IKMode::FixedDLS: {
+      // dq = J^T (J J^T + lambda^2 I)^-1 e，lambda > 0 保证矩阵正定
+      Matrix6d A = J * J.transpose()
+                 + params.fixed_lambda * params.fixed_lambda * Matrix6d::Identity();
 
-    // 2.8 限制单次迭代的最大关节变化量
-    double step = dq.cwiseAbs().maxCoeff();
+      Eigen::LDLT<Matrix6d> ldlt(A);
 
-    if (step > max_step) {
-      dq *= max_step / step;
+      if (ldlt.info() == Eigen::Success) {
+        Vector6d y = ldlt.solve(error);
+        dq = J.transpose() * y;
+        solved = ldlt.info() == Eigen::Success && dq.allFinite();
+      }
+      break;
     }
 
-    // 2.9 回溯线搜索：如果整步让代价变大，就折半尝试
-    double alpha = 1.0;
+    case IKMode::AdaptiveDLS: {
+      // 最小奇异值决定全局阻尼：远离奇异点不阻尼，接近时平滑增大到 lambda_max
+      Eigen::JacobiSVD<Matrix6d> svd(J, Eigen::ComputeFullU | Eigen::ComputeFullV);
 
-    double cost = e_pos.squaredNorm()
-                + rot_weight * rot_weight * e_rot.squaredNorm();
+      const Vector6d &sigma = svd.singularValues();
+
+      double lambda = 0.0;
+
+      if (sigma.minCoeff() < params.sigma_threshold) {
+        const double ratio = sigma.minCoeff() / params.sigma_threshold;
+        lambda = params.lambda_max * (1.0 - ratio * ratio);
+      }
+
+      // 阻尼伪逆增益：sigma_i / (sigma_i^2 + lambda^2)
+      Vector6d gain;
+
+      for (int i = 0; i < 6; ++i) {
+        const double s = sigma[i];
+        gain[i] = s / (s * s + lambda * lambda);
+      }
+
+      dq = svd.matrixV() * gain.asDiagonal() * svd.matrixU().transpose() * error;
+      solved = dq.allFinite();
+      break;
+    }
+
+    case IKMode::SelectiveDLS: {
+      // 每个奇异方向独立阻尼：只有接近奇异的方向被抑制，正常方向保持普通伪逆
+      Eigen::JacobiSVD<Matrix6d> svd(J, Eigen::ComputeFullU | Eigen::ComputeFullV);
+
+      const Vector6d &sigma = svd.singularValues();
+
+      Vector6d gain;
+
+      for (int i = 0; i < 6; ++i) {
+        const double s = sigma[i];
+
+        double lambda_i = 0.0;
+
+        if (s < params.sigma_threshold) {
+          const double ratio = s / params.sigma_threshold;
+          lambda_i = params.lambda_max * (1.0 - ratio * ratio);
+        }
+
+        gain[i] = s / (s * s + lambda_i * lambda_i);
+      }
+
+      dq = svd.matrixV() * gain.asDiagonal() * svd.matrixU().transpose() * error;
+      solved = dq.allFinite();
+      break;
+    }
+    }
+
+    if (!solved) {
+      status = IKStatus::NumericalFailure;
+      break;
+    }
+
+    // 6. 限制单次迭代的最大关节变化量
+    const double step = dq.cwiseAbs().maxCoeff();
+
+    if (step > params.max_step) {
+      dq *= params.max_step / step;
+    }
+
+    // 7. 回溯线搜索：如果整步让代价变大，就折半尝试
+    double alpha = 1.0;
 
     bool accepted = false;
 
-    for (int j = 0; j < 10; ++j) {
-
+    for (int j = 0; j < params.max_backtrack; ++j) {
       Vector6d q_new = q + alpha * dq;
 
       FKResult fk_new = forwardKinematics(q_new, model);
 
       Vector3d pos_err = T_target.translation() - fk_new.T_0e.translation();
 
-      Matrix3d R_err = T_target.linear() * fk_new.T_0e.linear().transpose();
-
-      Eigen::AngleAxisd aa_new(R_err);
+      Eigen::AngleAxisd aa_new(T_target.linear() * fk_new.T_0e.linear().transpose());
       Vector3d rot_err = aa_new.angle() * aa_new.axis();
 
-      // 和 DLS 使用同一套权重：位置 1，姿态 rot_weight
-      double cost_new = pos_err.squaredNorm()
-                      + rot_weight * rot_weight * rot_err.squaredNorm();
+      // 和主循环使用同一套权重：位置 1，姿态 rot_weight
+      const double cost_new = pos_err.squaredNorm()
+                            + params.rot_weight * params.rot_weight * rot_err.squaredNorm();
 
       if (cost_new < cost) {
         q = q_new;
+        fk = fk_new;  // 缓存 FK，下一轮迭代不再重复计算
         accepted = true;
         break;
       }
@@ -484,11 +599,114 @@ bool inverseKinematics(const Eigen::Isometry3d &T_target,const Vector6d &q_init,
 
     // 所有步长都无法降低代价，认为当前初值陷入局部极小/不可达
     if (!accepted) {
+      status = IKStatus::LineSearchFailed;
       break;
     }
   }
 
-  // 3. 未收敛：返回最后一次迭代结果，调用方必须检查返回值
+  // 8. 返回最后结果；调用方通过返回值判断状态
   q_result = q;
-  return false;
+
+  Vector3d e_pos = T_target.translation() - fk.T_0e.translation();
+  Eigen::AngleAxisd aa(T_target.linear() * fk.T_0e.linear().transpose());
+  Vector3d e_rot = aa.angle() * aa.axis();
+
+  // 最后一步可能刚好进容差，但循环在开头还没检查到
+  const bool converged = e_pos.squaredNorm() < params.pos_tol * params.pos_tol &&
+                         e_rot.squaredNorm() < params.rot_tol * params.rot_tol;
+
+  return converged ? IKStatus::Converged : status;
+}
+
+// ============================================================================
+// 多初值 IK 管理器
+//
+// 策略（和阻尼模式解耦，三种 IKMode 通用）：
+//   1. 暖启动：1 个初值（上一周期解），max_iter = params.max_iter；
+//   2. 失败分流：
+//        MaxIterations    -> 从上次迭代结果续算，max_iter = warm_recover_iter；
+//        LineSearchFailed -> 已卡死，续算无用，直接进随机池；
+//        NumericalFailure -> 直接进随机池；
+//   3. 随机池：按各关节对称限位 [-limit, +limit] 均匀采样 random_seeds 个初值；
+//   4. 多个成功解按 Σ (q_i - q_current_i)^2 选最近的，减少关节突然大跳变。
+//
+// 说明：
+//   - 随机池候选需通过关节限位检查，超限解丢弃；
+//   - 暂未做自碰撞检查（项目还没有碰撞模型），接入时在候选筛选处补充；
+//   - 全部失败时返回暖启动的最后状态，q_result 为暖启动最后一次迭代结果。
+// ============================================================================
+IKStatus inverseKinematicsMultiStart(const Eigen::Isometry3d &T_target, const Vector6d &q_warm,
+                                     const Vector6d &q_current, Vector6d &q_result,
+                                     const ur5e::UR5eModel &model, std::mt19937 &rng,
+                                     IKMode mode, const IKParams &params)
+{
+  // 1. 暖启动
+  IKStatus status = inverseKinematics(T_target, q_warm, q_result, model, mode, params);
+
+  if (status == IKStatus::Converged)
+    return status;
+
+  // 2. 只有“次数用完”值得续算；q_result 是上次迭代结果，从它继续
+  if (status == IKStatus::MaxIterations) {
+    IKParams recover = params;
+    recover.max_iter = params.warm_recover_iter;
+
+    status = inverseKinematics(T_target, q_result, q_result, model, mode, recover);
+
+    if (status == IKStatus::Converged)
+      return status;
+  }
+
+  // 3. 随机初值池
+  std::uniform_real_distribution<double> unit(0.0, 1.0);
+
+  bool found = false;
+  Vector6d best = Vector6d::Zero();
+  double best_dist = std::numeric_limits<double>::max();
+
+  for (int k = 0; k < params.random_seeds; ++k) {
+    // 按各关节对称限位均匀采样
+    Vector6d seed;
+
+    for (int i = 0; i < 6; ++i) {
+      const double lim = model.joints[i].angle_limit_rad;
+      seed[i] = (2.0 * unit(rng) - 1.0) * lim;
+    }
+
+    Vector6d q_try;
+
+    if (inverseKinematics(T_target, seed, q_try, model, mode, params) != IKStatus::Converged)
+      continue;
+
+    // 关节限位检查：超限解丢弃
+    bool in_limits = true;
+
+    for (int i = 0; i < 6; ++i) {
+      if (std::abs(q_try[i]) > model.joints[i].angle_limit_rad) {
+        in_limits = false;
+        break;
+      }
+    }
+
+    if (!in_limits)
+      continue;
+
+    // 选离当前关节位置最近的解：Σ w_i (q_i - q_current_i)^2
+    const double dist =
+        (q_try - q_current).cwiseProduct(params.select_weight).squaredNorm();
+
+    if (!found || dist < best_dist) {
+      found = true;
+      best = q_try;
+      best_dist = dist;
+    }
+  }
+
+  // 4. 随机池也没解出来：保留暖启动最后一次迭代结果
+  if (found) {
+    q_result = best;
+    return IKStatus::Converged;
+  }
+
+  return status;
 }
