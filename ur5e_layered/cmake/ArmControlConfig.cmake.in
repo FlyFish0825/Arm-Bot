@@ -1,0 +1,11 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(Eigen3 CONFIG)
+find_dependency(RBDL CONFIG)
+find_dependency(ruckig 0.19 CONFIG)
+find_dependency(daqp CONFIG)
+
+include("${CMAKE_CURRENT_LIST_DIR}/ArmControlDependencyTargets.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/ArmControlTargets.cmake")
+check_required_components(ArmControl)
