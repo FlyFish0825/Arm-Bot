@@ -1,19 +1,47 @@
+# 构建独立的 URDF 导入库和正运动学示例，并按选项构建 MuJoCo 仿真程序。
 cmake_minimum_required(VERSION 3.20)
-project(UR5e_Study LANGUAGES C CXX)
+project(Arm_Robot LANGUAGES C CXX)
 
 # 给 VS Code 的 clangd 导出真实编译参数，生成在 build/compile_commands.json。
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-# 本机安装的第三方库。更换 SDK 位置时可通过 CMake 缓存变量指定目录。
-set(Eigen3_DIR "E:/software/Pinocchio/prefix/share/eigen3/cmake" CACHE PATH
-    "Directory containing Eigen3Config.cmake")
-set(casadi_DIR "E:/software/CasADi/3.7.2/casadi/cmake" CACHE PATH
-    "Directory containing casadi-config.cmake")
-set(LAB_SDK "E:/software/UR5e_MuJoCo_Lab" CACHE PATH
-    "MuJoCo and GLFW archive root")
+# 关闭此选项即可在没有仿真 SDK 的环境中配置和构建。
+option(ARM_BUILD_SIMULATION "Build the MuJoCo viewer and simulation demo" ON)
+
+# 第三方库统一安装在 C:\coding\env，各包都从这些前缀目录查找。
+set(ARM_ENV_ROOT "C:/coding/env" CACHE PATH
+    "Shared toolchain and library root")
+list(APPEND CMAKE_PREFIX_PATH
+    "${ARM_ENV_ROOT}/prefixes/eigen"
+    "${ARM_ENV_ROOT}/prefixes/armcontrol"
+    "${ARM_ENV_ROOT}/prefixes/tinyxml2"
+    "${ARM_ENV_ROOT}/prefixes/rbdl"
+    "${ARM_ENV_ROOT}/prefixes/ruckig"
+    "${ARM_ENV_ROOT}/prefixes/daqp"
+)
+set(CUSTOM_RBDL_PATH "${ARM_ENV_ROOT}/prefixes/rbdl" CACHE PATH
+    "RBDL install root")
 
 find_package(Eigen3 CONFIG REQUIRED)
-find_package(casadi CONFIG REQUIRED)
+find_package(ArmControl 0.1 CONFIG REQUIRED)
+find_package(tinyxml2 CONFIG REQUIRED)
+
+# 导入库公开 ArmControl 参数类型，在实现内部用 TinyXML2 解析 URDF。
+add_library(arm_urdf STATIC src/urdf_arm.cpp)
+target_compile_features(arm_urdf PUBLIC cxx_std_17)
+target_include_directories(arm_urdf PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(arm_urdf PUBLIC arm_ctrl::core PRIVATE tinyxml2::tinyxml2)
+
+add_executable(school_urdf_fk src/school_urdf_fk.cpp)
+target_link_libraries(school_urdf_fk PRIVATE arm_urdf)
+
+# 仿真 SDK 只在启用仿真目标时查找和复制。
+if(NOT ARM_BUILD_SIMULATION)
+    return()
+endif()
+
+set(LAB_SDK "${ARM_ENV_ROOT}/prefixes/ur5e_lab" CACHE PATH
+    "MuJoCo and GLFW archive root")
 
 # MuJoCo 和 GLFW 使用 Windows SDK，按编译器选择对应的链接库。
 set(MUJOCO_ROOT "${LAB_SDK}/mujoco")
@@ -30,45 +58,39 @@ endif()
 
 # 主程序。新增属于本目标的 .c 或 .cpp 文件时，在这里逐个列出。
 # .h 和 .hpp 通过 #include 使用，CMake 会跟踪它们的变化。
-add_executable(ur5e_demo)
-target_sources(ur5e_demo PRIVATE
+add_executable(arm_demo)
+target_sources(arm_demo PRIVATE
     src/main.cpp
-    src/support/viewer.cpp
+    src/support/school_viewer.cpp
 )
 
-target_compile_features(ur5e_demo PRIVATE c_std_11 cxx_std_17)
-target_compile_definitions(ur5e_demo PRIVATE
-    UR5E_SCENE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/models/ur5e/scene.xml"
+target_compile_features(arm_demo PRIVATE c_std_11 cxx_std_17)
+target_compile_definitions(arm_demo PRIVATE
+    ARM_SCENE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/models/school/scene.xml"
 )
 
 # 项目内部头文件从 src 查找。外部 SDK 的头文件按系统头处理。
-target_include_directories(ur5e_demo PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_include_directories(ur5e_demo SYSTEM PRIVATE
+target_include_directories(arm_demo PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_include_directories(arm_demo SYSTEM PRIVATE
     "${MUJOCO_ROOT}/include"
     "${GLFW_ROOT}/include"
 )
-target_link_libraries(ur5e_demo PRIVATE
+target_link_libraries(arm_demo PRIVATE
     "${MUJOCO_LINK}"
     "${GLFW_LINK}"
     Eigen3::Eigen
-    casadi::casadi
+    arm_ctrl::core
 )
 
 if(MSVC)
-    target_compile_options(ur5e_demo PRIVATE /W4)
+    target_compile_options(arm_demo PRIVATE /W4)
 else()
-    target_compile_options(ur5e_demo PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(arm_demo PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
 # 可执行文件和运行库放在同一个构建目录，便于从脚本或 VS Code 启动。
-set_target_properties(ur5e_demo PROPERTIES
+set_target_properties(arm_demo PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "$<1:${CMAKE_CURRENT_BINARY_DIR}>"
 )
 configure_file("${MUJOCO_ROOT}/bin/mujoco.dll" mujoco.dll COPYONLY)
 configure_file("${GLFW_BIN}/glfw3.dll" glfw3.dll COPYONLY)
-
-# CasADi 会在运行时加载求解器插件，因此复制 SDK 中的所有 DLL。
-get_target_property(CASADI_DLL casadi::casadi IMPORTED_LOCATION_RELEASE)
-get_filename_component(CASADI_RUNTIME_DIR "${CASADI_DLL}" DIRECTORY)
-file(GLOB CASADI_RUNTIME_DLLS "${CASADI_RUNTIME_DIR}/*.dll")
-file(COPY ${CASADI_RUNTIME_DLLS} DESTINATION "${CMAKE_CURRENT_BINARY_DIR}")

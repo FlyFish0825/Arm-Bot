@@ -3,6 +3,7 @@ build-*/
 out/
 .cache/
 cmake-build-*/
+.vscode/
 CMakeUserPresets.json
 *.exe
 *.o
@@ -10,4 +11,3 @@ CMakeUserPresets.json
 *.a
 *.lib
 *.dll
-!/models/ur5e/assets/*.obj
