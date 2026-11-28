@@ -5,13 +5,6 @@ CompileFlags:
 
 ---
 If:
-  PathMatch: 'src/maintest\.cpp'
-CompileFlags:
-  # 示例使用调用方的实际编译参数。
-  CompilationDatabase: build-maintest/out
-
----
-If:
   PathMatch: 'arm_robot/(src|third_party/ArmControl/(include|src|tests))/.*'
 CompileFlags:
   # 学校双臂工程与内置 ArmControl 使用工程自己的编译参数。
