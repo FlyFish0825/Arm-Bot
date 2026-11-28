@@ -23,8 +23,10 @@ set(CUSTOM_RBDL_PATH "${ARM_ENV_ROOT}/prefixes/rbdl" CACHE PATH
     "RBDL install root")
 
 find_package(Eigen3 CONFIG REQUIRED)
-find_package(ArmControl 0.1 CONFIG REQUIRED)
 find_package(tinyxml2 CONFIG REQUIRED)
+
+# 内置 ArmControl 直接从源码构建：头文件位于工程内，clangd 可正常解析和跳转。
+add_subdirectory(third_party/ArmControl)
 
 # 导入库公开 ArmControl 参数类型，在实现内部用 TinyXML2 解析 URDF。
 add_library(arm_urdf STATIC src/urdf_arm.cpp)
@@ -67,6 +69,7 @@ target_sources(arm_demo PRIVATE
 target_compile_features(arm_demo PRIVATE c_std_11 cxx_std_17)
 target_compile_definitions(arm_demo PRIVATE
     ARM_SCENE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/models/school/scene.xml"
+    ARM_URDF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/models/school/school.urdf"
 )
 
 # 项目内部头文件从 src 查找。外部 SDK 的头文件按系统头处理。
@@ -80,6 +83,7 @@ target_link_libraries(arm_demo PRIVATE
     "${GLFW_LINK}"
     Eigen3::Eigen
     arm_ctrl::core
+    arm_urdf
 )
 
 if(MSVC)
