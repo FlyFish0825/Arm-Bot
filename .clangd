@@ -2,3 +2,17 @@ CompileFlags:
   CompilationDatabase: build
   # Search Clang's stddef.h before w64devkit's CRT wrapper.
   Add: [-isystem, 'D:/Clangd/clangd_20.1.8/lib/clang/20/include']
+
+---
+If:
+  PathMatch: ['src/maintest\.cpp', 'ur5e_layered/build-armcontrol-install/include/.*\.hpp']
+CompileFlags:
+  # 示例和安装版头文件使用调用方的实际编译参数。
+  CompilationDatabase: build-maintest/out
+
+---
+If:
+  PathMatch: 'ur5e_layered/(include|src|tests)/.*'
+CompileFlags:
+  # 库源码、源版头文件和测试使用库自己的编译参数。
+  CompilationDatabase: ur5e_layered/build-library-tests
