@@ -1,7 +1,21 @@
 #include "support/school_viewer.hpp"
 #include "school_arm.hpp"
+#include "urdf_arm.hpp"
+
+#include <arm_ctrl/inverse_kinematics.hpp>
 
 #include <cmath>
+
+namespace {
+
+// 左臂 ArmControl 模型：首次调用时从学校 URDF 导入（base_link -> left_eef，7 轴）。
+const arm_ctrl::RobotModelFor<7>& leftModel() {
+    static const arm_ctrl::RobotModelFor<7> model(
+        arm_urdf::loadUrdfKinematics<7>(ARM_URDF_PATH, "base_link", "left_eef").params);
+    return model;
+}
+
+}  // namespace
 
 
 
@@ -23,10 +37,26 @@ void control(school::SchoolArm& arm, Mode mode) {
 
     const auto state = arm.state();
     auto q_ref = arm.home();
-    auto dq_ref = Vector::Zero(school::kDof);
-    // TODO 1：参考轨迹。示例——左臂 J2 正弦摆动 0.3 rad。
-    const double t = state.time;
-    q_ref[1] += 0.3 * std::sin(2.0 * t);
+    const auto& model = leftModel();
+    static const arm_ctrl::Pose home_pose = model.kinematics(model.home()).T_world_tool;
+    static arm_ctrl::JointVecFor<7> last_q_left = model.home();
+    constexpr double radius = 0.05;
+    constexpr double center_inward = 0.1;
+    const double t = arm.time();
+    if (t == 0.0) {
+        last_q_left = model.home();
+    }
+
+    arm_ctrl::Pose target = home_pose;
+    target.translation().y() += radius * std::cos(t) - center_inward;
+    target.translation().z() -= radius * std::sin(t);
+    target.translation().x()  = home_pose.translation().x() ;
+   
+    arm_ctrl::JointVecFor<7> q_left;
+    if (arm_ctrl::inverseKinematics(model, target, last_q_left, q_left) == arm_ctrl::IKStatus::Converged) {
+        last_q_left = q_left;
+    }
+    q_ref.head<7>() = last_q_left;
 
     if (mode == Mode::Position) {
         // 位置模式：给 14 轴目标角，框架做 PD + 限幅后下发。
