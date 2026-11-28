@@ -170,205 +170,579 @@ RobotModelFor<N> model(params);                // 初始化时构造一次。
 
 ## 4. RobotModelFor\<N\>｜从关节状态计算机械臂
 
-包含 `arm_ctrl/robot_model.hpp`。每条臂持有一个模型实例，初始化后在同一线程调用。
+包含 `arm_ctrl/robot_model.hpp`。`RobotModelFor<N>` 是一条 N 轴转动关节串联臂的**运动学与刚体动力学模型**，职责可以概括为一句话：
 
-| 方法 | 输入类型和作用 | 返回类型和作用 |
+> **输入这一拍的关节角 `q`（以及可选的 `dq`、`ddq`），输出机械臂在这一拍的位置、姿态、雅可比和各项力矩。**
+
+它不做控制、不保存历史、不读硬件：同样的输入永远得到同样的输出。所以初始化时构造一个实例，之后在控制循环里反复查询即可。每条臂各用一个实例。
+
+`N` 是编译期关节数。六轴直接使用默认 UR5e 预设；七轴、八轴或自己标定的构型在构造前填好 `ArmParamsFor<N>`（字段见 3.2）。下文的 `q`、`dq`、`ddq` 都是 `JointVecFor<N>`（Eigen 列向量，下标 0 对应 J1），单位依次为 rad、rad/s、rad/s²。
+
+### 4.1 它算什么：输入 → 输出速查
+
+| 你关心的问题 | 调用 | 得到 |
 | --- | --- | --- |
-| `RobotModelFor<N>(params)` | `const ArmParamsFor<N>& params` 提供连杆参数、底座和工具外参、重力、Home 与限位。六轴使用默认 UR5e 时可省略 | 构造 `RobotModelFor<N>`，建立 RBDL 模型并预分配工作区 |
-| `~RobotModelFor<N>()` | 无 | 析构函数，释放模型和工作区 |
-| `home() const` | 无 | `const JointVecFor<N>&`，模型的默认 Home 关节角，单位 rad |
-| `angleLimits() const` | 无 | `const JointVecFor<N>&`，各轴对称关节限位的正绝对值 `L`，范围为 `[-L, +L]` |
-| `kinematics(q) const` | `const JointVecFor<N>& q` 是这一拍的关节角，单位 rad | `ArmKinematicsFor<N>`，包含 N 个连杆的世界系位姿、工具世界系位姿及对应关节角 |
-| `toolJacobian(kin) const` | `const ArmKinematicsFor<N>& kin` 为同一模型根据本拍关节角生成的缓存 | `ToolJacobianFor<N>`，6×N 世界系几何雅可比，乘 `dq` 得到工具点线速度和角速度 |
-| `pointJacobian(kin, link_index, p_world) const` | `const ArmKinematicsFor<N>& kin` 是缓存，`int link_index` 是连杆下标 `0..N-1`，`const Eigen::Vector3d& p_world` 是该点的世界系位置，单位 m | `PointJacobianFor<N>`，3×N，乘 `dq` 得到该点的世界系线速度 |
-| `gravity(kin) const` | `const ArmKinematicsFor<N>& kin` 提供当前关节姿态 | `JointVecFor<N>`，重力补偿向量 $G(q)$，单位 N·m |
-| `velocityBias(kin, dq) const` | `const ArmKinematicsFor<N>& kin` 提供姿态，`const JointVecFor<N>& dq` 是当前角速度，单位 rad/s | `JointVecFor<N>`，科氏和离心力矩项 $C(q,\dot q)\dot q$，单位 N·m |
-| `massMatrix(kin) const` | `const ArmKinematicsFor<N>& kin` 提供当前关节姿态 | `JointMatrixFor<N>`，刚体部分的关节空间质量矩阵 $M(q)$，单位 kg·m² |
-| `inverseDynamics(kin, dq, ddq) const` | `const ArmKinematicsFor<N>& kin` 提供姿态，`const JointVecFor<N>& dq` 是角速度，`const JointVecFor<N>& ddq` 是要代入逆动力学的关节加速度，单位 rad/s² | `JointVecFor<N>`，刚体力矩 $M(q)\ddot q+C(q,\dot q)\dot q+G(q)$，单位 N·m |
+| 各连杆和工具现在在哪、朝哪 | `kinematics(q)` | 世界系位姿 `T_world_link[]`、`T_world_tool` |
+| 关节转多快时工具点动多快 | `toolJacobian(kin)` | 6×N 世界系雅可比，`v = J * dq` |
+| 连杆上某个点动多快 | `pointJacobian(kin, i, p_world)` | 3×N 世界系点雅可比 |
+| 要多大力量才能托住当前姿态 | `gravity(kin)` | 重力补偿力矩 `G(q)` [N·m] |
+| 运动中的科氏/离心力矩 | `velocityBias(kin, dq)` | `C(q,dq)dq` [N·m] |
+| 机械臂的惯性有多大 | `massMatrix(kin)` | `M(q)`，N×N [kg·m²] |
+| 按期望加速度需要多少关节力矩 | `inverseDynamics(kin, dq, ddq)` | `τ = M ddq + C dq + G` [N·m] |
 
-每拍先算 `const auto kin = model.kinematics(q)`，后续函数复用**同一模型实例、同一拍**的缓存。用 `kin.T_world_tool.translation()` 读工具位置，用 `kin.T_world_tool.linear()` 读旋转。
+所有位姿、速度、力都在**世界系**表达，模型内部已经乘过底座外参。若你的目标或测量在底座系，先换算到世界系（见第 3 节）。长度单位 m，力矩 N·m。
 
-`ArmKinematicsFor<N>::T_world_link` 是 `std::array<Pose, N>`，`T_world_tool` 是 `Pose`，`q` 是 `JointVecFor<N>`。`home()` 和 `angleLimits()` 返回的引用依附于模型实例，跨越实例生命周期时应复制数值。
+### 4.2 接口总览
+
+先看完整签名，后面逐项解释：
 
 ```cpp
-// 每拍使用第 3.2 节创建的 model。输入均为 JointVecFor<N>。
-const ArmKinematicsFor<N> kin = model.kinematics(q_meas);
-const Eigen::Vector3d tcp_m = kin.T_world_tool.translation();
-const TwistVec tcp_twist = model.toolJacobian(kin) * dq_meas;
-const JointVecFor<N> gravity_nm = model.gravity(kin);
-const JointVecFor<N> torque_nm = model.inverseDynamics(kin, dq_meas, ddq_des);
+template <int N>
+class RobotModelFor {
+public:
+    using Params = ArmParamsFor<N>;         // 构造参数
+    using Vector = JointVecFor<N>;          // N×1 关节列向量
+    using Matrix = JointMatrixFor<N>;       // N×N 关节矩阵
+    using Kinematics = ArmKinematicsFor<N>; // 位姿缓存
+
+    explicit RobotModelFor(const Params& params = Params{});
+
+    const Vector& home() const;             // Home 关节角 [rad]
+    const Vector& angleLimits() const;      // 对称限位幅值 L，范围 [-L, +L]
+
+    Kinematics kinematics(const Vector& q) const;
+    ToolJacobianFor<N> toolJacobian(const Kinematics& kin) const;
+    PointJacobianFor<N> pointJacobian(const Kinematics& kin, int link_index,
+                                      const Eigen::Vector3d& p_world) const;
+    Vector gravity(const Kinematics& kin) const;
+    Vector velocityBias(const Kinematics& kin, const Vector& dq) const;
+    Matrix massMatrix(const Kinematics& kin) const;
+    Vector inverseDynamics(const Kinematics& kin, const Vector& dq, const Vector& ddq) const;
+};
+
+using RobotModel = RobotModelFor<6>;  // 六轴旧名
 ```
 
-任意点雅可比的第三个参数是**世界系位置**。例如，前臂某点在连杆局部系下是 `(0, 0, 0.10)` m，先算 `p_world = kin.T_world_link[2] * p_local`，再调用 `model.pointJacobian(kin, 2, p_world)`。此处选择下标 2 的子连杆。它之后的关节对此点的速度贡献为零。
+所有查询函数都是 `const`，返回定长 Eigen 类型（按值返回，可直接赋给 `auto`）。构造完成后查询接口不进行堆分配：库的 `library_calls_no_heap` 测试在 6/7/8 轴下连续调用 `kinematics/toolJacobian/gravity/massMatrix/pointJacobian` 1000 拍，拦截到的堆分配为 0，因此可以放在实时控制线程里。
+
+### 4.3 构造
+
+**六轴默认 UR5e**：直接默认构造，不需要任何参数。
 
 ```cpp
-constexpr int forearm = 2;
-const Eigen::Vector3d p_local(0.0, 0.0, 0.10);
+#include "arm_ctrl/robot_model.hpp"
+using namespace arm_ctrl;
+
+constexpr int N = 6;
+RobotModelFor<N> model;   // 内部加载 UR5e 的连杆、质量、底座外参和工具外参
+```
+
+**其他轴数或自己标定的臂**：构造前填 `ArmParamsFor<N>`，至少需要 `joints` 和 `home_rad`；底座、工具、重力按实际情况填。
+
+```cpp
+constexpr int N = 7;
+ArmParamsFor<N> params;
+params.joints = joint_specs;                    // std::array<JointSpec, N>，J1..JN
+params.home_rad = home_angles;                  // 每个轴一个 [rad]
+params.base_pose_in_world = base_calibration;   // 底座在世界系中的位姿
+params.tool_pose_in_flange = tool_calibration;  // 工具相对法兰的位姿
+RobotModelFor<N> model(params);                 // 参数在构造时拷贝进模型
+```
+
+**从 URDF 导入**（本项目的七轴双臂就是这样用的）：
+
+```cpp
+#include "urdf_arm.hpp"
+const auto imported = arm_urdf::loadUrdfKinematics<7>(path, "base_link", "left_eef");
+const arm_ctrl::RobotModelFor<7> model(imported.params);
+```
+
+导入时惯性和质量被填零，只有运动学可用，`gravity/massMatrix/inverseDynamics` 会返回零。导入结果里的 `imported.joints[i].lower_rad/upper_rad` 保留了 URDF 的原始（可能不对称）限位；`model.angleLimits()` 只能表示对称限位，检查实际角度范围时用前者。
+
+### 4.4 关键概念：`kin` 是这一拍的位姿缓存
+
+`kinematics(q)` 返回的 `ArmKinematicsFor<N>` 是一个纯数据快照，包含三个字段：
+
+| 字段 | 类型 | 含义 |
+| --- | --- | --- |
+| `T_world_link[i]` | `Pose`（即 `Eigen::Isometry3d`） | 第 i+1 个关节所驱动的连杆在世界系中的位姿，下标 0 对应 J1 之后的连杆 |
+| `T_world_tool` | `Pose` | 工具点在世界系中的位姿（含底座外参和工具外参） |
+| `q` | `JointVecFor<N>` | 生成该缓存时用的关节角 |
+
+其它函数（`toolJacobian`、`gravity`、`massMatrix`、`inverseDynamics` 等）**不重新读关节角，只读 `kin` 中保存的 `q` 和位姿**。因此：
+
+- 每一拍先用最新的 `q_meas` 调一次 `kinematics()`，再把同一个 `kin` 传给所有下游函数，避免重复正运动学。
+- 关节角变了就必须重新生成 `kin`；把上一拍的 `kin` 传进去，得到的就是上一拍的结果。
+- `kin` 是普通值类型，可以拷贝、存成员变量或传 lambda，没有悬空指针问题。
+
+```cpp
+const auto kin = model.kinematics(q_meas);            // 本拍只算一次
+Eigen::Vector3d p_tool = kin.T_world_tool.translation();  // 工具位置 [m]
+Eigen::Matrix3d R_tool = kin.T_world_tool.linear();       // 工具姿态（旋转矩阵）
+```
+
+### 4.5 各函数详解
+
+#### 4.5.1 `kinematics(q)`：正运动学
+
+- **输入**：`q`，N 维关节角 [rad]，顺序 J1..JN。
+- **输出**：上一节的 `ArmKinematicsFor<N>`。
+- **用途**：一切需要位姿的计算的第一步。算工具是否到达目标、给 IK 提供初值、给 QP 算雅可比，都从这里开始。
+
+`T_world_tool` 是“工具点”的位姿，工具相对最后一个连杆的固定变换由 `params.tool_pose_in_flange` 决定。如果要的是最后一个连杆本身的位姿（UR5e 预设即法兰 `wrist_3_link`），用 `kin.T_world_link[N-1]`；要连杆上其他固定点，用 `kin.T_world_link[N-1] * T_link_point`。
+
+#### 4.5.2 `toolJacobian(kin)`：工具雅可比
+
+- **输入**：本拍 `kin`。
+- **输出**：`ToolJacobianFor<N>`，6×N 世界系几何雅可比。上三行对应线速度，下三行对应角速度。
+- **用途**：
+  - 速度映射：`TwistVec v = J * dq`，得到工具点的世界系线速度 [m/s] 和角速度 [rad/s]。
+  - 静力映射：`tau = J^T * wrench`，把作用在工具点、世界系表达的六维力/力矩换算成关节力矩。
+  - 速度级控制/QP（第 7 节）的输入。
+
+```cpp
+const ToolJacobianFor<N> J = model.toolJacobian(kin);
+const TwistVec v_tool = J * dq_meas;   // [vx vy vz wx wy wz]
+```
+
+它是**几何雅可比**，不是欧拉角姿态的导数；做速度映射、力映射和迭代 IK 都是正确的。
+
+#### 4.5.3 `pointJacobian(kin, link_index, p_world)`：连杆上某点的线速度
+
+- **输入**：
+  - `kin`：本拍缓存；
+  - `link_index`：连杆下标，范围 `0..N-1`，对应 J1 之后的第 1 个连杆到 JN 之后的第 N 个连杆；
+  - `p_world`：该点在**世界系**中的位置 [m]。如果手里是连杆局部坐标 `p_local`，先做 `p_world = kin.T_world_link[link_index] * p_local`。
+- **输出**：`PointJacobianFor<N>`，3×N 矩阵，`v_point = J_point * dq` 给出该点的世界系线速度 [m/s]。
+- **用途**：距离/碰撞约束（见 7.4 节）、任意连杆点的速度限幅。
+
+该点固定在该连杆上，所以下标大于 `link_index` 的关节（更靠末端的关节）对它没有速度贡献，对应列全为零。
+
+```cpp
+constexpr int forearm = 2;                       // 第 3 个连杆
+const Eigen::Vector3d p_local(0.0, 0.0, 0.10);   // 连杆局部坐标 [m]
 const Eigen::Vector3d p_world = kin.T_world_link[forearm] * p_local;
-const PointJacobianFor<N> J_point = model.pointJacobian(kin, forearm, p_world);
-const Eigen::Vector3d v_point = J_point * dq_meas;  // m/s
+const PointJacobianFor<N> Jp = model.pointJacobian(kin, forearm, p_world);
+const Eigen::Vector3d v_point = Jp * dq_meas;    // 世界系线速度 [m/s]
 ```
 
-调用方需要计入等效电机附加惯量时，在质量矩阵对角线上另加 `params.joint_armature_kg_m2`，在逆动力学力矩上另加 `params.joint_armature_kg_m2 * ddq`。UR5e 预设值是每轴 `0.1 kg·m²`。
+#### 4.5.4 `gravity(kin)`：重力项
+
+- **输入**：本拍 `kin`。
+- **输出**：`JointVecFor<N>`，重力项 `G(q)` [N·m]。
+- **用途**：重力补偿。位置保持时给 `tau = G`；PD 控制常用 `tau = G + Kp(q_ref - q) + Kd(dq_ref - dq)`。
+
+它由每个连杆的质量、质心、姿态和 `params.gravity_world_m_s2` 共同决定。UR5e 预设的质量来自 Menagerie 模型；自定义臂必须把 `JointSpec::link` 填对，否则补偿量是错的。
+
+#### 4.5.5 `velocityBias(kin, dq)`：科氏/离心项
+
+- **输入**：本拍 `kin`、当前关节速度 `dq` [rad/s]。
+- **输出**：`C(q,dq)dq` [N·m]。
+- **用途**：高速运动时的速度相关力矩补偿；低速时可以忽略。
+
+实现上等于 `inverseDynamics(kin, dq, 0) - gravity(kin)`。`dq` 必须是当前这一拍的速度。
+
+#### 4.5.6 `massMatrix(kin)`：质量矩阵
+
+- **输入**：本拍 `kin`。
+- **输出**：`JointMatrixFor<N>`，N×N 对称正定矩阵 `M(q)` [kg·m²]。
+- **用途**：
+  - 由力矩反解加速度：`ddq = M.ldlt().solve(tau - C_dq - G)`；
+  - 阻抗控制、计算力矩控制、动力学仿真。
+
+只包含刚体部分，不含电机转子惯量。UR5e 预设的每轴等效附加惯量是 `params.joint_armature_kg_m2`（0.1 kg·m²），需要时自己补：`M.diagonal().array() += armature;`，同时逆动力学力矩补 `armature * ddq`。
+
+#### 4.5.7 `inverseDynamics(kin, dq, ddq)`：逆动力学
+
+- **输入**：本拍 `kin`、当前 `dq` [rad/s]、期望关节加速度 `ddq` [rad/s²]。
+- **输出**：刚体所需关节力矩 `τ = M(q)ddq + C(q,dq)dq + G(q)` [N·m]。
+- **用途**：计算力矩控制、动力学仿真、验证动力学一致性。
+
+注意它只含**刚体模型**：不含摩擦、电机惯量、外部负载。带负载或摩擦时由上层补。`ddq` 传零且 `dq` 也传零时，结果就是 `G`。
+
+### 4.6 完整使用流程
+
+初始化阶段，只执行一次：
+
+```cpp
+#include "arm_ctrl/robot_model.hpp"
+using namespace arm_ctrl;
+
+constexpr int N = 6;
+RobotModelFor<N> model;      // 构造：加载参数、建立内部模型，不要放进控制循环
+JointLimitsFor<N> limits;    // 给 Ruckig/QP 用（第 6、7 节）
+limits.position_min = -model.angleLimits();
+limits.position_max =  model.angleLimits();
+```
+
+控制循环，每拍执行（UR5e 预设周期 0.002 s）：
+
+```cpp
+// 1) 取本拍状态
+const JointVecFor<N> q_meas = ...;   // 硬件反馈 [rad]
+const JointVecFor<N> dq_meas = ...;  // 硬件反馈 [rad/s]
+const JointVecFor<N> ddq_des = ...;  // 期望关节加速度 [rad/s²]
+
+// 2) 生成位姿缓存（本拍只算一次）
+const auto kin = model.kinematics(q_meas);
+
+// 3) 按需取量
+const Eigen::Vector3d p_tool = kin.T_world_tool.translation();  // 工具位置 [m]
+const ToolJacobianFor<N> J = model.toolJacobian(kin);           // 6×N
+const TwistVec v_tool = J * dq_meas;                            // 工具速度
+const JointVecFor<N> G = model.gravity(kin);                    // 重力补偿 [N·m]
+const JointVecFor<N> C_dq = model.velocityBias(kin, dq_meas);   // 科氏/离心 [N·m]
+const JointMatrixFor<N> M = model.massMatrix(kin);              // [kg·m²]
+
+// 4) 计算力矩（示例：逆动力学 + PD）
+const JointVecFor<N> q_des = ...;
+const JointVecFor<N> dq_des = JointVecFor<N>::Zero();
+const JointVecFor<N> tau = model.inverseDynamics(kin, dq_meas, ddq_des)
+                          + 60.0 * (q_des - q_meas)
+                          + 6.0  * (dq_des - dq_meas);
+```
+
+如果要由力矩正算加速度，用质量矩阵解线性方程：
+
+```cpp
+// tau_applied 是实际施加的关节力矩 [N·m]。
+const JointVecFor<N> ddq = M.ldlt().solve(tau_applied - C_dq - G);
+```
+
+### 4.7 常见错误
+
+| 现象 | 原因与处理 |
+| --- | --- |
+| 工具位置差一个固定方向或距离 | `base_pose_in_world` 或 `tool_pose_in_flange` 没配对；所有输出都在世界系 |
+| 改了 `q` 但结果不变 | 忘了重新调用 `kinematics()`，或把旧的 `kin` 传给了下游函数 |
+| 点雅可比结果为零或方向不对 | `p_world` 传成了局部坐标；先用 `kin.T_world_link[i] * p_local` 变换 |
+| 点雅可比断言失败或越界 | `link_index` 从 0 开始，最大 `N-1` |
+| 重力补偿恒为零 | 自定义参数的连杆质量/质心没填，或用了 URDF 导入的运动学参数（惯性和质量为零） |
+| 力矩与真机对不上 | 没补电机附加惯量：`M.diagonal() += armature`、`tau += armature * ddq`；或忽略了摩擦和负载 |
+| 角度限位与 URDF 不一致 | `angleLimits()` 只返回对称幅值；URDF 的非对称限位在 `imported.joints` 里 |
+| 多线程偶发错误结果 | 一个 `RobotModelFor` 实例只由一条线程使用，每条臂/每个线程各建一个 |
+| 控制循环抖动或初始化卡顿 | 模型构造放在初始化阶段，不要每拍构造 `RobotModelFor` |
+| 返回引用失效 | `home()`、`angleLimits()` 的引用绑定在模型实例上，模型销毁后需改用拷贝的数值 |
 
 ## 5. 逆运动学｜从世界系工具目标得到关节角
 
-包含 `arm_ctrl/inverse_kinematics.hpp` 和模型头文件。两个函数都以世界系工具位姿为目标。
+包含 `arm_ctrl/inverse_kinematics.hpp` 和模型头文件。
 
-| 函数 | 功能 | 返回类型 |
+**作用**：给定一个**世界系工具目标位姿**（位置 + 朝向）和一个关节初值，求出一组让工具到达该位姿的关节角。
+
+这是数值迭代解法（阻尼最小二乘 + 回溯搜索），不是解析解，因此：
+
+- 目标在可达范围内，但初值不好时可能收敛慢或不收敛；
+- 单初值接口**不检查关节限位**，多初值接口会检查；
+- IK 只算角度，不产生运动。得到的 `q_goal` 通常再交给第 6 节的 `PositionControllerFor<N>` 做限速插补，或由上层检查后直接作为关节目标。
+
+两个函数的分工：
+
+| 函数 | 适用场景 | 检查关节限位 |
 | --- | --- | --- |
-| `inverseKinematics(model, target_world, q_init, q_result, mode, params)` | 只尝试一个初值，适合调试阻尼或迭代行为 | `IKStatus`，报告位姿求解状态 |
-| `inverseKinematicsMultiStart(model, target_world, q_warm, q_current, q_result, rng, mode, params)` | 暖启动、必要时续算或随机重启。各成功出口均检查关节限位 | `IKStatus`，成功时可从 `q_result` 取得限位合规解 |
+| `inverseKinematics(...)` | 调试某个固定初值、离线验证、研究阻尼行为 | 否 |
+| `inverseKinematicsMultiStart(...)` | 实际任务：暖启动 + 必要时随机重启 | 是 |
 
-### 5.1 参数和输出引用
+### 5.1 快速上手
+
+```cpp
+#include "arm_ctrl/inverse_kinematics.hpp"
+using namespace arm_ctrl;
+
+// 1) 目标：世界系工具位姿
+Pose target = Pose::Identity();
+target.translation() = Eigen::Vector3d(px_m, py_m, pz_m);   // [m]
+target.linear() = Eigen::Quaterniond(w, x, y, z)            // 四元数按 WXYZ
+                      .normalized().toRotationMatrix();
+
+// 2) rng 在初始化阶段创建一次，之后一直复用
+std::mt19937 rng(42);
+
+// 3) 每拍求解。q_last 是上次成功解，q_meas 是本拍实测角
+JointVecFor<N> q_goal;
+const IKStatus status = inverseKinematicsMultiStart(
+    model, target, q_last, q_meas, q_goal, rng);
+if (status == IKStatus::Converged) {
+    q_last = q_goal;   // 下次的暖启动
+    // 交给 PositionControllerFor 或上层关节接口
+}
+```
+
+`q_last` 第一次运行时可初始化为 `model.home()` 或 `q_meas`。**不要**在 `status != Converged` 时使用 `q_goal` 作为目标。
+
+### 5.2 参数逐个说明
 
 | 参数 | 类型 | 作用 |
 | --- | --- | --- |
-| `model` | `const RobotModelFor<N>&` | 提供本臂的 FK、雅可比和关节限位 |
-| `target_world` | `const Pose&` | 世界系工具目标位姿，包含位置和朝向 |
-| `q_init` | `const JointVecFor<N>&` | 单次求解的关节初值，单位 rad |
-| `q_warm` | `const JointVecFor<N>&` | 多初值求解的优先初值，单位 rad |
-| `q_current` | `const JointVecFor<N>&` | 多初值求解的当前实测关节角，用于随机候选的选解距离 |
-| `q_result` | `JointVecFor<N>&` | **输出引用**。写入本次关节解，失败时留下可用于诊断的最后迭代结果 |
-| `rng` | `std::mt19937&` | 多初值求解复用的随机数发生器，随机重启时会推进其状态 |
-| `mode` | `IKMode` | 阻尼策略，默认 `IKMode::FixedDLS` |
-| `params` | `const IKParamsFor<N>&` | 容差、阻尼和迭代预算，省略时用默认值 |
+| `model` | `const RobotModelFor<N>&` | 提供本臂的 FK、雅可比和关节限位（多初值用） |
+| `target_world` | `const Pose&` | 世界系工具目标位姿。含工具外参，即第 4 节的 `T_world_tool` 对应的位姿 |
+| `q_init` | `const JointVecFor<N>&` | 单次求解的关节初值 [rad] |
+| `q_warm` | `const JointVecFor<N>&` | 多初值求解的优先初值 [rad]，通常用上次成功解 |
+| `q_current` | `const JointVecFor<N>&` | 多初值求解的当前实测关节角 [rad]。只用于在多个随机解中挑“离当前姿态最近”的一个 |
+| `q_result` | `JointVecFor<N>&` | **输出引用**。成功时写解；失败时留下可用于诊断的最后迭代值 |
+| `rng` | `std::mt19937&` | 随机数发生器。只有进入随机重启阶段才会推进状态；可长期复用，固定种子可复现 |
+| `mode` | `IKMode` | 阻尼策略，默认 `IKMode::FixedDLS`（见 5.4） |
+| `params` | `const IKParamsFor<N>&` | 容差、阻尼和迭代预算，省略时用默认值（见 5.5） |
 
-如果目标来自上层任务或外部测量，将收到的世界系位置和朝向填入 `Pose`。下面的 `px_m/py_m/pz_m` 是以米为单位的位置，`w/x/y/z` 是按 WXYZ 排列的四元数。先检查四元数有限且范数非零。
+如果目标来自上层任务或外部测量，需要自己填入 `Pose`。`px_m/py_m/pz_m` 是米制位置，`w/x/y/z` 是按 **WXYZ** 排列的四元数。使用前检查四元数有限且范数非零。
 
 ```cpp
 Pose target_world = Pose::Identity();
 target_world.translation() = Eigen::Vector3d(px_m, py_m, pz_m);
 const Eigen::Quaterniond orientation(w, x, y, z);
+if (!std::isfinite(orientation.norm()) || orientation.norm() == 0.0) {
+    // 数据非法，直接报错，不要传给 IK
+}
 target_world.linear() = orientation.normalized().toRotationMatrix();
 ```
 
-```cpp
-// rng 在上层初始化时创建一次。首次求解用实测关节角作暖启动。
-std::mt19937 rng(42);
-JointVecFor<N> q_goal;
-const IKStatus status = inverseKinematicsMultiStart(
-    model, target_world, q_meas, q_meas, q_goal, rng);
-if (status == IKStatus::Converged) {
-    // 将 q_goal 交给 Ruckig，或记为下一次的暖启动。
-}
-```
+注意 `target_world` 是**世界系**工具位姿。若目标来自底座系（比如相机或任务规划给出的 `T_base_target`），先换算：`T_world_target = T_world_base * T_base_target`，其中 `T_world_base` 由 `params.base_pose_in_world` 构造。
 
-初次可以取 `q_warm = q_current`，连续求解时可以用上次成功解作暖启动，并传入本拍实测的 `q_current`。随机重启阶段以 `q_current` 为选解的距离基准。可长期复用 `std::mt19937`，离线复现时给它固定种子。
+### 5.3 两个函数内部各自怎么跑
 
-### 5.2 阻尼模式和 IKParamsFor\<N\>
+**单初值 `inverseKinematics()`**：
 
-`FixedDLS` 使用固定阻尼。`AdaptiveDLS` 按最小奇异值调整整组阻尼。`SelectiveDLS` 对各奇异方向分别调整阻尼。
+1. 把 `q_result` 置为 `q_init`；输入非有限时直接返回 `NumericalFailure`。
+2. 循环最多 `max_iter` 轮：算 FK 和位姿误差；位置、姿态都小于容差则返回 `Converged`。
+3. 否则算雅可比，用当前阻尼模式求关节增量；单轴增量超过 `max_step` 时整体缩放。
+4. 回溯搜索：最多 `max_backtrack` 次减半步长，只接受“加权误差平方和下降”的步；都不行则返回 `LineSearchFailed`。
+5. 循环耗尽仍未达容差则返回 `MaxIterations`。
 
-| `IKParamsFor<N>` 字段 | 类型 | 默认值和作用 |
+**多初值 `inverseKinematicsMultiStart()`**：
+
+1. 先用 `q_warm` 调一次单初值求解，迭代预算为 `max_iter`。
+2. 若返回 `MaxIterations`，用当前 `q_result` 作初值，把预算放宽到 `warm_recover_iter` 再试一次。
+3. 若以上得到 `Converged` 且所有轴都在 `[-angleLimits, +angleLimits]` 内，直接返回 `Converged`。若位姿收敛但超限，记为 `JointLimitViolation`，继续第 4 步。
+4. 随机重启：在 `[-angleLimits[i], +angleLimits[i]]` 内均匀采样 `random_seeds` 个初值，每个都用 `max_iter` 预算求解。只接受“位姿收敛且限位合规”的解。
+5. 多个随机解都成功时，选 `(q - q_current)` 按 `select_weight` 加权后平方和最小的一个，避免关节大范围重排。找到则返回 `Converged`；全失败则返回前面暖启动尝试的状态。
+
+因此随机重启只在暖启动失败时发生；正常跟踪时每拍通常只花一次求解。`q_current` 不会影响能否求解，只影响多个可行解之间的挑选。
+
+### 5.4 三种阻尼模式怎么选
+
+阻尼最小二乘（DLS）的作用：当机械臂接近奇异位形时，雅可比接近降秩，直接求逆会让关节增量爆炸；加一个阻尼项 `λ` 可以把增量压住。三种模式只是选 `λ` 的方式不同。
+
+| 模式 | 阻尼方式 | 适用场景 |
 | --- | --- | --- |
-| `pos_tol`、`rot_tol` | `double` | 位姿收敛容差分别为 `1e-4 m`、`1e-3 rad` |
-| `rot_weight` | `double` | `0.3 m/rad`，调节位置误差和姿态误差的相对权重 |
-| `fixed_lambda` | `double` | `0.02`，固定阻尼模式使用 |
-| `max_step` | `double` | 单关节每次迭代最大增量 `0.2 rad` |
-| `max_backtrack` | `int` | 每轮最多回溯 `10` 次 |
-| `max_iter` | `int` | 单次尝试最多 `200` 轮 |
-| `warm_recover_iter` | `int` | 暖启动耗尽迭代预算时，最多续算 `500` 轮 |
-| `random_seeds` | `int` | 随机重启最多尝试 `8` 个初值 |
-| `sigma_threshold`、`lambda_max` | `double` | 自适应与逐方向阻尼的阈值为 `0.05`、最大阻尼为 `0.03` |
-| `select_weight` | `JointVecFor<N>` | 各轴默认全 1。选解时先将各轴差乘权重，再取平方和 |
+| `FixedDLS` | 固定 `λ = fixed_lambda`，解 `Δq = Jᵀ(JJᵀ + λ²I)⁻¹e` | 默认。稳定、可预测，绝大多数跟踪任务够用 |
+| `AdaptiveDLS` | 用最小奇异值 `σ_min` 算一个统一阻尼：`σ_min ≥ sigma_threshold` 时 `λ=0`，否则按 `λ = lambda_max(1-(σ_min/σ_threshold)²)` 增大 | 工作空间接近奇异区、固定阻尼收敛慢时 |
+| `SelectiveDLS` | 对每个奇异方向分别按该方向奇异值算阻尼 | 自由度多、希望在奇异方向上只减速、其他方向保持跟踪时 |
 
-仅在多初值返回 `Converged` 时采用 `q_result`，然后将它传给 Ruckig。单次 `inverseKinematics()` 的收敛条件是位姿容差，适合调试某个指定初值。
+每轮迭代还有两道保护：`max_step` 限制单轴最大增量 [rad]；回溯搜索把步长对半减，直到误差下降或达到 `max_backtrack`。
 
-| 返回状态 | 含义 |
+### 5.5 `IKParamsFor<N>` 字段
+
+| 字段 | 默认值 | 作用 |
+| --- | --- | --- |
+| `pos_tol` | `1e-4` m | 位置收敛容差 |
+| `rot_tol` | `1e-3` rad | 姿态收敛容差（约 0.057°） |
+| `rot_weight` | `0.3` | 姿态误差在代价函数中的权重。增大更重视姿态，减小更重视位置 |
+| `fixed_lambda` | `0.02` | `FixedDLS` 的阻尼。增大更稳但更慢，减小更快但奇异附近易震荡 |
+| `sigma_threshold` | `0.05` | 自适应/逐方向阻尼的启动阈值：奇异值低于它才开始加阻尼 |
+| `lambda_max` | `0.03` | 自适应/逐方向阻尼的上限 |
+| `max_step` | `0.2` rad | 单轴每轮最大关节增量，防止一步跳太远 |
+| `max_backtrack` | `10` | 每轮最多回溯次数 |
+| `max_iter` | `200` | 单次尝试的最大迭代轮数 |
+| `warm_recover_iter` | `500` | 暖启动迭代耗尽后的续算预算 |
+| `random_seeds` | `8` | 随机重启的初值个数 |
+| `select_weight` | 全 1 | 多解选解时各轴的权重，先乘轴差再取平方和 |
+
+一般先用默认值；只有出现“收敛慢”“奇异附近抖动”“多解跳变”时再调。跟踪任务建议每拍都用上一次的成功解作暖启动，这样通常几轮内收敛。
+
+### 5.6 返回状态与处理
+
+| 状态 | 含义 | 上层处理 |
+| --- | --- | --- |
+| `Converged` | 位姿达到 `pos_tol`、`rot_tol`。多初值接口还通过了关节限位检查 | 采用 `q_result`；记作下次暖启动 |
+| `MaxIterations` | 当前尝试用完迭代预算仍未达容差 | 多初值会自动续算/随机重启；单初值可增大 `max_iter` 或换初值 |
+| `LineSearchFailed` | 回溯搜索找不到误差下降的步，通常卡在局部极小或奇异附近 | 换初值、改用自适应阻尼，或检查目标是否可达 |
+| `NumericalFailure` | 输入含非有限值，或线性求解/SVD 失败 | 检查 `q_init`、目标四元数、模型参数 |
+| `JointLimitViolation` | 候选解位姿收敛但超出关节限位，且随机重启未找到合规解 | 拒绝该解；检查目标是否在限位内可达，或调整 `select_weight`/初值 |
+
+只有 `Converged` 才代表“位姿达标且（多初值下）限位合规”。单初值接口的 `Converged` 仍需调用方自己检查 `model.angleLimits()`。
+
+### 5.7 常见错误
+
+| 现象 | 原因与处理 |
 | --- | --- |
-| `Converged` | 位姿达到容差。多初值接口还通过了关节限位检查 |
-| `MaxIterations` | 当前尝试达到迭代预算 |
-| `LineSearchFailed` | 当前初值下的回溯搜索未找到误差下降步 |
-| `NumericalFailure` | 输入或求解异常，检查数据是否有限、目标旋转是否有效 |
-| `JointLimitViolation` | 暖启动或续算得到位姿收敛的超限解，随机重启未找到合规替代解 |
-
-一次求解可能经历多次尝试，适合作为上层规划或离线求解步骤。失败时的最后关节角用于诊断。
+| 目标看起来对，IK 始终不收敛 | 目标写成了底座系；乘以 `T_world_base` 转到世界系 |
+| 姿态完全不对，位置正常 | 四元数顺序用了 XYZW；本项目统一 WXYZ |
+| IK 收敛但真机工具偏 | 工具外参 `tool_pose_in_flange` 与真机不一致；用第 4 节 FK 复核 |
+| 偶尔跳到完全不同的构型 | 随机重启选到了另一组解；检查 `q_current` 是否传入实测值，必要时给 `select_weight` 加权 |
+| 多初值返回 `JointLimitViolation` | 目标只能靠超限构型到达；检查目标可行性或 URDF 实际限位 |
+| 每拍都随机重启、耗时抖动 | 暖启动失败；用上一拍成功解作 `q_warm`，并确认目标连续变化 |
+| 使用失败时的 `q_goal` 导致飞车 | 只处理 `Converged`；失败时保持上一拍目标或停机 |
+| 七轴臂单次 IK 返回 `Converged` 但关节超限 | 单初值接口不检查限位；换 `inverseKinematicsMultiStart` 或自行检查 |
 
 ## 6. PositionControllerFor\<N\>｜生成下一拍关节参考
 
-包含 `arm_ctrl/position_controller.hpp`。关节目标 `q_goal` 可以由上层直接给出，也可以取第 5 节的 IK 成功解。启动时用 `PositionControllerFor<N> position(dt, limits)` 初始化。`dt` 应与调用 `update()` 的实际周期一致。位置上下限必须有限且下限小于上限。最大速度、加速度、jerk 必须有限且大于零。配置无效时构造函数抛出 `std::invalid_argument`。
+包含 `arm_ctrl/position_controller.hpp`。
 
-| 方法 | 输入类型和作用 | 返回类型和作用 |
-| --- | --- | --- |
-| `PositionControllerFor<N>(dt_s, limits)` | `double dt_s` 为调用周期，单位 s。 `const JointLimitsFor<N>& limits` 为各轴位置上下限和速度、加速度、jerk 限值 | 构造 `PositionControllerFor<N>`，准备插补器及内部输入输出 |
-| `~PositionControllerFor<N>()` | 无 | 析构函数，释放插补器的内部状态 |
-| `reset(current)` | `const JointMotionStateFor<N>& current` 提供初始位置、速度、加速度 | `bool`，`true` 表示初态可用，`false` 表示初态未通过校验 |
-| `setTarget(q_target)` | `const JointVecFor<N>& q_target` 为目标关节角，单位 rad | `bool`，`true` 表示目标已登记，`false` 表示初态未就绪或目标超限等 |
-| `update(output)` | `JointMotionStateFor<N>& output` 是调用方提供的**输出引用**。成功时填入下一拍参考，包括 `q/dq/ddq` | `PositionStepStatus`，表示插补在进行、已结束或失败。失败时保持调用者的 `output` |
+**作用**：给定当前关节状态 `q/dq/ddq` 和终点关节角 `q_goal`，每一拍输出一个满足**速度、加速度、jerk 限值**的下一拍关节参考 `q/dq/ddq`。插补算法用 Ruckig 在线轨迹生成（OTG），不是简单的直线插值；它会规划整段平滑加减速轨迹。
 
-`JointMotionStateFor<N>::q/dq/ddq` 都是 `JointVecFor<N>`，单位依次为 rad、rad/s、rad/s²。入口调用顺序如下。
+它同样不控制硬件、不读反馈：当前状态由调用方每拍通过 `reset()` 或内部推进提供，输出只是一个参考。每条臂一个实例，每拍调用一次 `update()`。
 
-1. 调用 `position.reset({q_meas, dq_meas, ddq_meas})` 同步初态。静止起步可填零速度和零加速度。运动中接管使用实测或估计量。
-2. 调用 `position.setTarget(q_goal)` 设置终点，终点速度和加速度均为零。前两步都要检查布尔返回值。
-3. 每拍调用 `position.update(ref)`。`ref.q/dq/ddq` 对应同一时刻，位置伺服可以使用 `ref.q`。
-4. 改目标可再次调用 `setTarget()`，插补器会按当前位置、速度和加速度重新规划。需要重新对齐实测状态时再调用 `reset()`。
+### 6.1 快速上手
 
 ```cpp
-// 初始化和下达新轨迹时执行。限值仅用于演示，实际用已配置的各轴限值。
+#include "arm_ctrl/position_controller.hpp"
+using namespace arm_ctrl;
+
+constexpr double dt = 0.002;   // 必须与调用 update() 的实际周期一致
+
+// 1) 限位：五个字段都要填，不能留默认零值
 JointLimitsFor<N> limits;
-limits.position_min = -model.angleLimits();
-limits.position_max = model.angleLimits();
-limits.max_velocity.setConstant(1.0);
-limits.max_acceleration.setConstant(2.0);
-limits.max_jerk.setConstant(10.0);
-PositionControllerFor<N> position(0.002, limits);
-const bool trajectory_ready =
-    position.reset({q_meas, dq_meas, ddq_meas}) && position.setTarget(q_goal);
+limits.position_min = -model.angleLimits();   // [rad]
+limits.position_max =  model.angleLimits();
+limits.max_velocity.setConstant(1.0);         // [rad/s]
+limits.max_acceleration.setConstant(2.0);     // [rad/s²]
+limits.max_jerk.setConstant(10.0);            // [rad/s³]
+
+// 2) 初始化时构造一次
+PositionControllerFor<N> position(dt, limits);
+
+// 3) 同步当前状态并设置目标
+const bool ready = position.reset({q_meas, dq_meas, ddq_meas}) &&
+                   position.setTarget(q_goal);
 ```
 
 ```cpp
-// 上层确认 trajectory_ready 后，每 2 ms 执行一次。
+// 4) 每拍调用
 JointMotionStateFor<N> ref;
 const PositionStepStatus step = position.update(ref);
 if (step == PositionStepStatus::Working || step == PositionStepStatus::Finished) {
-    // 使用 ref.q、ref.dq、ref.ddq。
+    // ref.q / ref.dq / ref.ddq 是同一时刻的参考，位置伺服通常用 ref.q
 }
 ```
 
-| 返回状态 | 上层处理 |
-| --- | --- |
-| `Working` | 使用本拍的参考，下一拍继续推进 |
-| `Finished` | 使用终点参考，结束本段或设置新目标 |
-| `NotReady` | 先完成有效的 `reset()` |
-| `PositionLimit` | 连续轨迹有越界位置，重新检查当前速度、终点和限位 |
-| `SolverFailure` | 检查输入状态和限位，按上层异常策略处理 |
+`q_goal` 可以来自第 5 节 IK 的成功解，也可以由上层直接给出。目标速度和目标加速度固定为零，即“到点停稳”。
 
-只在 `Working`、`Finished` 时使用本次输出。终点合法时，机械臂带着速度向边界移动仍可能在减速过程中越界。模块每次新规划后会检查整段连续轨迹的关节角极值，因此 `setTarget()` 成功后仍需检查 `update()` 的状态。
+### 6.2 构造与限位校验
+
+`PositionControllerFor<N>(dt_s, limits)` 会检查：
+
+- `dt_s` 有限且大于 0；
+- `position_min/max` 有限，且每个轴 `min < max`；
+- `max_velocity`、`max_acceleration`、`max_jerk` 有限且每个轴都大于 0。
+
+任一条件不满足就抛 `std::invalid_argument`。`JointLimitsFor<N>` 的所有字段默认初始化为零，**忘记填速度/加速度/jerk 限值会直接在构造时抛异常**。
+
+另一条容易忽略的规则：`dt` 必须与真实调用周期一致。构造时 `0.002`、实际每 4 ms 调一次 `update()`，轨迹时间轴就被拉伸了一倍，速度和加速度都会超限。
+
+### 6.3 方法说明
+
+| 方法 | 输入 | 输出/返回 | 说明 |
+| --- | --- | --- | --- |
+| `PositionControllerFor<N>(dt_s, limits)` | 周期 [s]，各轴限位 | 构造实例 | 配置非法时抛 `std::invalid_argument` |
+| `reset(current)` | `const JointMotionStateFor<N>&`，当前 `q/dq/ddq` | `bool`，初态是否可用 | 同步插补器初态，并把内部目标暂时设为当前状态 |
+| `setTarget(q_target)` | `const JointVecFor<N>&`，目标关节角 [rad] | `bool`，目标是否登记成功 | 只登记终点；轨迹在下一拍 `update()` 里规划 |
+| `update(output)` | 输出引用 `JointMotionStateFor<N>&` | `PositionStepStatus` | 成功时写入下一拍 `q/dq/ddq`；失败时不改 `output` |
+
+`reset()` 返回 `false` 的常见原因：`q` 超出位置上下限、`dq` 或 `ddq` 含非有限值，或速度/加速度本身超出限值（Ruckig 会校验初态）。`setTarget()` 返回 `false` 的原因：还没成功 `reset()`，或目标超出位置上下限。
+
+### 6.4 正确调用顺序
+
+1. 构造控制器（初始化阶段一次）。
+2. `reset({q_meas, dq_meas, ddq_meas})`：把插补器对齐到当前状态。静止起步时 `dq/ddq` 可填零；运动中接管时用实测或估计值。
+3. `setTarget(q_goal)`：登记终点。第 2、3 步都检查返回值。
+4. 每拍 `update(ref)`：`ref` 依次给出这一拍的位置、速度、加速度参考。
+5. 中途换目标：直接再调 `setTarget()`，控制器会从当前内部状态重新规划。
+6. 需要重新对齐实测状态（比如切换控制模式、发生跟踪偏差）：再调一次 `reset()`。
+
+```cpp
+// 换目标，不需要重新 reset
+if (new_goal_valid) {
+    position.setTarget(q_goal_new);
+}
+```
+
+### 6.5 返回状态与处理
+
+| 状态 | 含义 | 上层处理 |
+| --- | --- | --- |
+| `Working` | 轨迹进行中 | 使用本拍输出，下一拍继续 `update()` |
+| `Finished` | 已到达终点并停稳 | 使用本拍输出；结束本段、保持位置或设置新目标 |
+| `NotReady` | `reset()` 未成功或从未调用 | 先完成有效的 `reset()`，本拍不要使用输出 |
+| `PositionLimit` | 新规划的整段轨迹会越过位置限位 | 检查当前速度和离边界距离；先减速或换目标，本拍不要使用输出 |
+| `SolverFailure` | 插补器求解失败 | 按上层异常策略处理，通常保持上一拍安全参考或停机 |
+
+`PositionLimit` 是一种真实场景：目标本身合法，但机械臂带着速度朝边界运动，减速过程仍可能越界。控制器每次新规划后会检查整段连续轨迹的关节角极值，因此 `setTarget()` 成功不代表 `update()` 一定成功。
+
+### 6.6 常见错误
+
+| 现象 | 原因与处理 |
+| --- | --- |
+| 构造函数抛 `std::invalid_argument` | 限位没填（默认全零），或 `dt` 非法；五个字段都要填正数，且 `min < max` |
+| `reset()` 总是 `false` | 当前 `q` 超出位置限位，或 `dq/ddq` 非有限、超限 |
+| `setTarget()` 总是 `false` | 没有先成功 `reset()`，或目标超限 |
+| `update()` 返回 `NotReady` | 同上，先检查 `reset()` 返回值 |
+| 实际速度/加速度超限 | `dt` 与真实调用周期不一致；构造用的 `dt` 必须等于控制周期 |
+| 运行中偶发 `PositionLimit` | 高速冲向边界，减速段越界；提前减速、缩小目标步长或扩大限位 |
+| 失败后继续用 `ref` 导致指令跳变 | 只有 `Working`、`Finished` 时输出有效；失败时保持上一拍安全值 |
+| 多臂不同步启动 | 各臂都先完成 `reset()` 和 `setTarget()`，再在同一拍开始 `update()` |
 
 ## 7. 速度 QP｜选择臂数和每臂轴数
 
-包含 `arm_ctrl/safety_velocity_qp.hpp`。初始化时给定周期与各臂限位，工作区按该实例的布局一次性准备。两种类型都用 `::Input` 和 `::Result` 取得该配置的输入与结果类型。
+包含 `arm_ctrl/safety_velocity_qp.hpp`，求解器为 DAQP。
+
+**作用**：在**速度层**为一条或多条臂选择关节速度 `dq`，使各臂工具速度尽量接近期望值，同时满足：
+
+- 每轴速度限位 `|dq_j| ≤ max_velocity_j`；
+- 位置限位 `q_min ≤ q + dt·dq ≤ q_max`（预测下一拍不越界）；
+- 调用方给出的任意线性约束（如两臂相对速度、距离变化率）。
+
+它是 QP（二次规划）：目标函数是“工具速度跟踪误差的平方和”，约束都是线性的。
+
+QP 输出的是**速度**，不是位置。接位置伺服时要由上层积分：
+
+```cpp
+q_ref = q_meas + dt * dq_cmd;   // 再交给位置环或 PositionController
+```
+
+### 7.1 两种求解器布局
+
+初始化时给定周期与各臂限位，工作区按该实例的布局一次性准备。两种类型都用 `::Input` 和 `::Result` 取得该配置的输入与结果类型。
 
 | 布局 | 类型 | 限位和任务的排列方式 |
 | --- | --- | --- |
 | 单臂或多臂，所有臂轴数相同 | `MultiArmVelocityQP<ArmCount, MaxContacts, JointCount>` | `std::array`，用 `in.arms[i]` 访问 |
 | 多臂，轴数可以不同 | `JointGroupVelocityQP<MaxContacts, JointCounts...>` | `std::tuple`，用 `std::get<i>(in.arms)` 访问 |
 
-`MaxContacts` 是每拍可送入的约束行上限。相同轴数接口默认容量为 16、关节数为 6。容量为 `0` 时只处理关节速度和位置限位。两种类型的 QP 变量数均为**各臂关节数之和**，按任务顺序排列。同一程序可以构造不同布局的实例，均链接 `arm_ctrl::core`。
+模板参数含义：
 
-| 方法 | 输入类型和作用 | 返回类型和作用 |
-| --- | --- | --- |
-| 构造函数 `QP(dt_s, limits)` | `double dt_s` 是周期 [s]。`const QP::Limits& limits` 按臂给出 `JointLimitsFor<N>` | 构造相应 QP 实例，预分配 DAQP 工作区 |
-| 析构函数 | 无 | 释放工作区 |
-| `solve(input)` | `const QP::Input&`，含本拍各臂任务和有效约束行 | `QP::Result`，含状态、各臂速度、软约束违反量及 DAQP 原始返回码 |
-| `QP::jointCount<I>()` | 编译期模板参数 `I` 为臂下标，从 0 开始 | `int`，第 I 臂的关节数 |
-| `QP::jointOffset<I>()` | 编译期模板参数 `I` 为臂下标，从 0 开始 | `int`，第 I 臂在拼接向量或约束行中的起始下标 |
+- `ArmCount`：臂数；`JointCount`：每条臂的轴数（默认 6）。
+- `MaxContacts`：每拍可送入的约束行上限。`0` 表示只做速度/位置限位，不接额外约束；同轴数接口默认容量 16。
+- `JointCounts...`：混合布局下按臂顺序写各臂轴数，例如 `JointGroupVelocityQP<32, 6, 7, 8>`。
 
-速度与位置边界同时满足 $|\dot q|\leq \dot q_{\max}$ 和 $q_{\min}\leq q+dt\,\dot q\leq q_{\max}$。周期或限位非法时构造函数抛出 `std::invalid_argument`。工作区初始化失败时抛出 `std::runtime_error`。
+两种布局的 QP 变量数都是**各臂关节数之和**，按任务顺序拼接；`Result::dq` 的长度与之一致。初始化后布局固定，`Input`、`Result` 和所有矩阵尺寸都是编译期常量。同一程序可以构造多个不同布局的实例。
 
-### 7.1 单臂接法
+### 7.2 它到底在优化什么
 
-目标直接是关节角时，用 `PositionControllerFor<N>` 生成关节参考。目标是工具速度时，可以使用单臂 QP。下例用第 3.2 节的七轴 `model` 和第 6 节的七轴 `limits`。若后续要加入环境距离约束，将第二个模板参数从 0 改成所需容量。
+对每条臂 `i`，求解器最小化：
+
+$$
+\sum_i \| J_i \dot q_i - v_i^{\text{desired}} \|^2 + \varepsilon \| \dot q \|^2
+$$
+
+其中 `J_i` 是该臂工具雅可比，`v_i^desired` 是期望工具速度，`ε = 1e-4` 是防止关节速度无谓增大的正则项。
+
+约束：
+
+- 每个关节：`max(-v_max, (q_min - q)/dt) ≤ dq ≤ min(v_max, (q_max - q)/dt)`；
+- 每个有效约束行：`row · dq ≥ lower_bound`，硬约束必须满足，软约束允许带代价违反。
+
+各臂的二次项互不耦合；多臂联立的意义在于**共享线性约束**（比如两臂相对距离）。如果没有额外约束，把多条臂放进同一个 QP 与分别求解等价。
+
+### 7.3 单臂接法
 
 ```cpp
-// 初始化一次。
+// 初始化一次。第二个模板参数是约束容量，0 表示不接额外约束。
 using SingleArmQP = MultiArmVelocityQP<1, 0, 7>;
 SingleArmQP qp(0.002, {limits});
 ```
 
 ```cpp
-// 每拍调用，q_meas 是 JointVecFor<7>，v_tool 是世界系 TwistVec。
+// 每拍调用。q_meas 是 JointVecFor<7>，v_tool 是世界系 TwistVec。
 SingleArmQP::Input in{};
 in.arms[0].q = q_meas;
 in.arms[0].J = model.toolJacobian(model.kinematics(q_meas));
@@ -377,13 +751,13 @@ in.arms[0].desired_twist = v_tool;
 const SingleArmQP::Result out = qp.solve(in);
 if (out.status == VelocityQPStatus::Solved) {
     const JointVecFor<7> dq_cmd = out.dq;
-    // 把 dq_cmd 交给上层指令接口。
+    // 上层：q_ref = q_meas + 0.002 * dq_cmd，或交给速度指令接口。
 }
 ```
 
-### 7.2 相同轴数的双臂和三臂
+### 7.4 相同轴数的双臂和三臂
 
-每条臂各自持有模型，使用各自的实测关节角计算工具雅可比。联立求解时，把所有任务放到同一个 QP。
+每条臂各自持有模型，用各自的实测关节角计算工具雅可比，然后放进同一个 QP。
 
 | 场景 | 构造求解器 | 输出轴数 |
 | --- | --- | --- |
@@ -391,58 +765,104 @@ if (out.status == VelocityQPStatus::Solved) {
 | 三条八轴臂 | `MultiArmVelocityQP<3, 32, 8> qp(dt, {limits0, limits1, limits2});` | 24 |
 | 旧双臂六轴 | `SafetyVelocityQP qp(dt, {limits0, limits1});` | 12 |
 
-同轴数模式下用循环填写 `in.arms[i].q`、`in.arms[i].J` 和 `in.arms[i].desired_twist`。若每条臂都是 N 轴，用 `out.dq.segment<N>(i * N)` 取第 i 条臂的结果。旧名 `DualArmQPInput`、`VelocityQPResult` 仍对应双臂六轴。
+```cpp
+MultiArmVelocityQP<2, 16, 7> qp(0.002, {limits_left, limits_right});
+MultiArmVelocityQP<2, 16, 7>::Input in{};
 
-### 7.3 不同轴数的多臂
+in.arms[0].q = q_left;
+in.arms[0].J = model_left.toolJacobian(model_left.kinematics(q_left));
+in.arms[0].desired_twist = v_left;
+
+in.arms[1].q = q_right;
+in.arms[1].J = model_right.toolJacobian(model_right.kinematics(q_right));
+in.arms[1].desired_twist = v_right;
+
+const auto out = qp.solve(in);
+const JointVecFor<7> dq_left  = out.dq.segment<7>(0);
+const JointVecFor<7> dq_right = out.dq.segment<7>(7);
+```
+
+旧名 `DualArmQPInput`、`VelocityQPResult` 仍对应双臂六轴。
+
+### 7.5 不同轴数的多臂
 
 下例让 6、7、8 轴三条机械臂共同求解。`limits6/7/8` 是各臂自己的 `JointLimitsFor<6/7/8>`。
 
 ```cpp
-// 初始化一次，约束容量为 32。
-using MixedQP = JointGroupVelocityQP<32, 6, 7, 8>;
+using MixedQP = JointGroupVelocityQP<32, 6, 7, 8>;   // 约束容量 32
 MixedQP qp(0.002, {limits6, limits7, limits8});
 ```
 
 ```cpp
-// 每拍填写。q6/q7/q8 使用相应轴数的 JointVecFor。
-// J6/J7/J8 由各自模型对本拍状态计算，v6/v7/v8 为世界系 TwistVec。
+// 每拍填写。J6/J7/J8 由各自模型对当拍 q 计算，v6/v7/v8 为世界系 TwistVec。
 MixedQP::Input in{};
 std::get<0>(in.arms) = {q6, J6, v6};
 std::get<1>(in.arms) = {q7, J7, v7};
 std::get<2>(in.arms) = {q8, J8, v8};
 ```
 
-三条臂分别占 `0..5`、`6..12`、`13..20`，结果总长为 21。接下来可选地填约束，然后调用 `solve()`。配置改变后，用 `jointOffset<I>()` 自动跟随各臂的起始索引。
+三条臂分别占 `0..5`、`6..12`、`13..20`，结果总长为 21。不要手写偏移量，统一用编译期接口：
 
-### 7.4 输入和线性约束
+```cpp
+constexpr int n0 = MixedQP::jointCount<0>();   // 6
+constexpr int o0 = MixedQP::jointOffset<0>();  // 0
+constexpr int o1 = MixedQP::jointOffset<1>();  // 6
+constexpr int o2 = MixedQP::jointOffset<2>();  // 13
+```
+
+### 7.6 输入字段
 
 | 输入字段 | 类型 | 作用 |
 | --- | --- | --- |
-| `arms` | 同轴数为 `std::array<ArmVelocityTaskFor<N>, ArmCount>`，混合轴数为各 `ArmVelocityTaskFor<N>` 的 `std::tuple` | 本拍各臂任务，按构造时的限位顺序排列 |
-| 各臂的 `q` | `JointVecFor<N>` | 当前关节角 [rad] |
+| `arms` | 同轴数为 `std::array<ArmVelocityTaskFor<N>, ArmCount>`，混合轴数为 `std::tuple<ArmVelocityTaskFor<各轴数>...>` | 本拍各臂任务，顺序与构造时的 `limits` 一致 |
+| 各臂的 `q` | `JointVecFor<N>` | 当前关节角 [rad]，必须是本拍实测值 |
 | 各臂的 `J` | `ToolJacobianFor<N>` | 本拍的 6×N 世界系工具雅可比 |
-| 各臂的 `desired_twist` | `TwistVec` | 该臂期望工具速度，顺序为世界系线速度和角速度 |
-| 各臂的 `locked`、`known_dq` | `bool`、`JointVecFor<N>` | 锁定后速度固定为 `known_dq` [rad/s]，静止时填零 |
-| `contacts[j].row` | `JointVecFor<TotalJoints>` | 一行约束的系数，按各臂的实际轴数分段 |
-| `contacts[j].lower_bound` | `double` | 该行下限，求解时满足 `row.dot(dq) >= lower_bound` |
-| `contacts[j].soft` | `bool` | `true` 表示允许带代价的违反，`false` 表示硬约束 |
-| `contact_count` | `std::size_t` | 本拍有效行数，无约束时为 0，当前示例最大为 32 |
+| 各臂的 `desired_twist` | `TwistVec` | 期望工具速度 `[vx vy vz wx wy wz]`，世界系，m/s 与 rad/s |
+| 各臂的 `locked` | `bool` | `true` 表示该臂所有关节速度锁死为 `known_dq`，通常用于抱闸、手动模式或另一控制器接管 |
+| 各臂的 `known_dq` | `JointVecFor<N>` | 锁定时实际速度 [rad/s]；`locked = false` 时忽略 |
+| `contacts[j].row` | `JointVecFor<TotalJoints>` | 一行约束的系数，按各臂轴数分段，用 `jointOffset<I>()` 定位 |
+| `contacts[j].lower_bound` | `double` | 该行下限，满足 `row·dq ≥ lower_bound`。单位由约束本身决定 |
+| `contacts[j].soft` | `bool` | `false` 硬约束；`true` 软约束，允许带代价违反。结构体默认 `true`，需要硬约束时显式设 `false` |
+| `contact_count` | `std::size_t` | 本拍有效约束行数，`0` 表示无额外约束，不能超过 `MaxContacts` |
 
-下面的人工约束要求第 3 条臂 J1 的速度减去第 1 条臂 J1 的速度至少为 `0.10 rad/s`。
+约束只有**下限**。要表达 `row·dq ≤ b`，把 `row` 取负，`lower_bound` 填 `-b`。
+
+### 7.7 线性约束的构造
+
+**人工速度约束示例**：要求第 3 条臂 J1 的速度减去第 1 条臂 J1 的速度至少 `0.10 rad/s`。
 
 ```cpp
 in.contact_count = 1;
 auto& c = in.contacts[0];
 c.row.setZero();
-c.row[MixedQP::jointOffset<0>()] = -1.0;
-c.row[MixedQP::jointOffset<2>()] = 1.0;
+c.row[MixedQP::jointOffset<0>()] = -1.0;   // 第 1 臂 J1
+c.row[MixedQP::jointOffset<2>()] = 1.0;    // 第 3 臂 J1
 c.lower_bound = 0.10;
 c.soft = false;
 ```
 
-用于距离约束时，设世界系单位法向 $n$ 从 B 指向 A，A 点在第 a 臂、B 点在第 b 臂。分别计算 $n^T J_{p,A}$ 和 $-n^T J_{p,B}$，累加到对应臂的系数段。点雅可比分别为 3×各臂轴数。静态障碍物的速度贡献为零。若使用 $\dot d\geq-\alpha(d-d_{\min})$ 限速，将右侧填入 `lower_bound`，单位为 m/s。距离、法向和安全间距由调用方提供。
+**两臂距离约束**：设世界系单位法向 `n` 从 B 指向 A，A、B 分别是两条臂上的点，距离为 `d`，安全距离为 `d_min`。要求距离变化率 `ḋ = n·(v_A - v_B) ≥ -α(d - d_min)`（即接近速度不超过 `α(d - d_min)`）：
 
-### 7.5 求解与处理结果
+```cpp
+// pA、pB：世界系点。A 在第 0 条臂、B 在第 1 条臂。
+constexpr int NA = MixedQP::jointCount<0>();
+constexpr int NB = MixedQP::jointCount<1>();
+const Eigen::Vector3d n = (pA - pB).normalized();
+const auto JA = modelA.pointJacobian(kinA, linkA, pA);   // 3×NA
+const auto JB = modelB.pointJacobian(kinB, linkB, pB);   // 3×NB
+
+in.contact_count = 1;
+auto& c = in.contacts[0];
+c.row.setZero();
+c.row.template segment<NA>(MixedQP::jointOffset<0>()) =  JA.transpose() * n;
+c.row.template segment<NB>(MixedQP::jointOffset<1>()) = -JB.transpose() * n;
+c.lower_bound = -alpha * (d - d_min);   // [m/s]
+c.soft = false;
+```
+
+静态障碍物的速度贡献为零，只填运动臂对应的系数段。距离、法向、安全间距和 `α` 都由上层感知/规划模块提供。
+
+### 7.8 求解与处理结果
 
 ```cpp
 const auto out = qp.solve(in);
@@ -453,51 +873,184 @@ if (out.status == VelocityQPStatus::Solved) {
 }
 ```
 
-| 返回结构字段 | 类型 | 作用 |
+| 结果字段 | 类型 | 作用 |
 | --- | --- | --- |
-| `status` | `VelocityQPStatus` | 封装层返回状态，作为是否采用本拍输出的依据 |
-| `dq` | `JointVecFor<TotalJoints>` | 按任务顺序排列的各臂关节速度 [rad/s] |
-| `max_soft_violation` | `double` | 本拍各软行实际违反量的最大值，单位由约束行决定 |
-| `solver_code` | `int` | DAQP 原始返回码，输入校验阶段退出时可能仍为 0 |
+| `status` | `VelocityQPStatus` | 是否采用本拍输出的依据 |
+| `dq` | `JointVecFor<TotalJoints>` | 按任务顺序拼接的各臂关节速度 [rad/s]。任何失败状态下都不要直接使用 |
+| `max_soft_violation` | `double` | 本拍各软约束行违反量的最大值，单位随约束行；硬约束违反不会出现在这里 |
+| `solver_code` | `int` | DAQP 原始返回码。输入校验阶段退出时可能仍为 0 |
 
 | 返回状态 | 含义与处理 |
 | --- | --- |
-| `Solved` | 硬约束和软约束均在检查容差内，上层可采用该速度 |
-| `SoftConstraintViolated` | 得到候选速度。读取 `max_soft_violation`，由上层决定是否采用 |
-| `Infeasible` | 当前硬约束冲突，或锁定速度超出本拍可行区间 |
-| `InvalidInput` | 数据非有限或约束数超过容量等，先修正输入 |
-| `SolverFailure` | 求解或输出复核失败，用 `solver_code` 辅助诊断 |
+| `Solved` | 硬约束全部满足，软约束违反量 ≤ `2e-6`。可以采用 `dq` |
+| `SoftConstraintViolated` | 得到候选速度，但有软约束超出容差。读 `max_soft_violation`，由上层决定降速、忽略或拒绝 |
+| `Infeasible` | 硬约束冲突、位置限位使某轴速度区间为空，或 `locked` 速度超出该区间。检查目标和限位 |
+| `InvalidInput` | 输入含非有限值，或 `contact_count > MaxContacts`。修正输入后重试 |
+| `SolverFailure` | DAQP 求解失败，或返回的候选速度复核不通过（越界/硬约束违反）。用 `solver_code` 诊断 |
+
+周期、位置限位或速度限位非法时构造函数抛 `std::invalid_argument`；DAQP 工作区初始化失败时抛 `std::runtime_error`。注意 QP **只使用 `position_min/max` 和 `max_velocity`**，`JointLimitsFor` 里的加速度、jerk 限值不参与速度 QP。
+
+### 7.9 常见错误
+
+| 现象 | 原因与处理 |
+| --- | --- |
+| 工具速度方向不对 | `desired_twist` 用了底座系；QP 要求世界系，先乘 `T_world_base` |
+| 解出的速度与期望差很多 | `J` 和 `q` 不是同一拍；`J` 必须是本拍实测 `q` 算出的工具雅可比 |
+| 约束方向反了 | 约束形如 `row·dq ≥ lower_bound`；要“≤”就整体取负 |
+| 约束单位混乱 | `lower_bound` 的单位由 `row` 决定：行是速度映射时为 m/s，是角速度映射时为 rad/s |
+| 经常 `Infeasible` | 接近关节限位时可行速度区间变窄；降低期望速度、提前规划离开边界，或检查附加硬约束能否改为软约束 |
+| `locked` 后立即 `Infeasible` | `known_dq` 超出该轴由位置/速度限位决定的本拍区间 |
+| 约束数超了 | `contact_count > MaxContacts` 返回 `InvalidInput`；初始化时把容量设够 |
+| 只加了一条约束却影响所有臂 | 正常：约束是联立变量上的；检查 `row` 的系数段是否只填了目标臂 |
+| 直接把 `dq` 当位置下发 | QP 输出是速度；需要积分 `q_ref = q + dt·dq` 或交给速度环 |
+| 多线程结果错乱 | 一个 QP 实例只由一条控制线程使用；不同线程各建实例 |
 
 ## 8. 关节参考与力矩辅助函数
 
-包含 `arm_ctrl/joint_demo.hpp`。这两个函数可分别用于生成演示参考和计算关节力矩。[关节演示接口](include/arm_ctrl/joint_demo.hpp)
+包含 `arm_ctrl/joint_demo.hpp`。[关节演示接口](include/arm_ctrl/joint_demo.hpp)
 
-| 函数 | 输入类型和作用 | 返回类型和作用 |
-| --- | --- | --- |
-| `demoReference(home, time_s)` | `const JointVecFor<N>& home` 为参考中点 [rad]，`double time_s` 为演示时间 [s] | `JointReferenceFor<N>`。字段 `q` 和 `dq` 均为 `JointVecFor<N>`。只有 J2 做正弦摆动，其余轴保持 Home |
-| `demoTorque(ref, state, gravity_nm)` | `const JointReferenceFor<N>& ref` 为参考关节角和角速度。`const ArmStateFor<N>& state` 为实测 `q/dq`。`const JointVecFor<N>& gravity_nm` 为当前姿态的重力补偿力矩 [N·m] | `JointVecFor<N>`，N 轴关节 PD 加重力补偿的原始计算力矩 [N·m]。调用方按所用控制接口和设备限值处理 |
+**作用**：提供两个用于快速演示/自检的纯函数，不保存状态：
+
+- `demoReference()`：生成一条固定的 J2 正弦关节参考；
+- `demoTorque()`：按“重力补偿 + 关节 PD”算一组力矩。
+
+它们适合在接通真机前验证模型、坐标和力矩方向，不是生产轨迹发生器。正式任务应使用第 5、6、7 节的 IK、Ruckig 和 QP。
+
+### 8.1 函数说明
+
+| 函数 | 输入 | 输出 | 细节 |
+| --- | --- | --- | --- |
+| `demoReference(home, time_s)` | `home`：参考中点 [rad]；`time_s`：演示时间 [s] | `JointReferenceFor<N>`，字段 `q`、`dq`，单位 rad、rad/s | 固定幅值 `0.35 rad`、角频率 `10 rad/s`；只有 J2（下标 1）摆动，其余轴等于 `home` |
+| `demoTorque(ref, state, gravity_nm)` | `ref`：参考 `q/dq`；`state`：实测 `q/dq`；`gravity_nm`：当前姿态重力补偿力矩 [N·m] | `JointVecFor<N>`，原始计算力矩 [N·m] | 固定增益 `Kp = 2000`、`Kd = 500`，返回 `gravity + Kp(q_ref-q) + Kd(dq_ref-dq)` |
+
+`demoReference()` 依赖编译期关节数：`N` 必须至少为 2。六轴旧名 `JointReference`、`ArmState` 仍可用。
+
+### 8.2 完整用法
 
 ```cpp
+#include "arm_ctrl/joint_demo.hpp"
+#include <algorithm>
+
+using namespace arm_ctrl;
+
+constexpr int N = 6;
+RobotModelFor<N> model;            // 初始化阶段构造
+
+// 控制循环内
 const ArmStateFor<N> state{q_meas, dq_meas};
 const JointReferenceFor<N> ref = demoReference(model.home(), time_s);
 const JointVecFor<N> gravity_nm = model.gravity(model.kinematics(state.q));
-const JointVecFor<N> tau_nm = demoTorque(ref, state, gravity_nm);
+JointVecFor<N> tau_nm = demoTorque(ref, state, gravity_nm);
+
+// demoTorque 不做限幅，下发前必须按设备力矩限位裁剪
+JointVecFor<N> torque_limit;   // 由标定或 URDF effort 填入各轴限值
+for (int i = 0; i < N; ++i) {
+    tau_nm[i] = std::clamp(tau_nm[i], -torque_limit[i], torque_limit[i]);
+}
 ```
+
+`time_s` 要传“从演示开始累计的真实时间”，不是每拍传 0 或固定 `dt`。用仿真时间或单调时钟累计，否则参考会跳变。
+
+### 8.3 注意事项
+
+- `demoTorque` 的 `Kp/Kd` 是写死的演示值。换机械臂、换负载或换控制周期后需要重新整定，否则容易振荡或饱和。
+- 力矩没有限幅、没有摩擦补偿、没有外力补偿；这些都由调用方处理。
+- `gravity_nm` 必须来自与当前姿态一致的 `kin`。若模型来自 URDF 运动学导入（质量和惯量为零），`gravity()` 返回零，此时只有 PD 在起作用，不能用来做重力补偿。
+- 这两个函数是纯函数，可在循环里安全调用；但它们不读取硬件，状态同步仍需调用方完成。
+
+| 现象 | 原因与处理 |
+| --- | --- |
+| 编译报 `static_assert` 失败 | `N < 2`，`demoReference` 至少需要两个关节 |
+| 只有 J2 动 | 预期行为，这个参考就是固定的 J2 正弦 |
+| 力矩方向相反或数值异常 | 检查 `gravity_nm` 是否用当前 `q` 计算，以及关节方向和力矩符号约定 |
+| 机械臂剧烈振荡 | `Kp/Kd` 与设备不匹配或没有限幅；先降增益、加限幅 |
+| 重力补偿为零 | 模型参数质量为零（常见于 URDF 运动学导入） |
 
 ## 9. 常见问题与排查
 
+排查顺序：先确认问题出在**哪一段**，再查对应小节。
+
+```text
+关节角 q → 模型 FK/雅可比 → 目标位姿/IK → Ruckig 参考 → QP 速度 → 指令输出
+            第 4 节            第 5 节        第 6 节      第 7 节
+```
+
+用同一个 `q` 调 `model.kinematics(q)` 打印工具位姿，可以快速判断是模型/坐标问题，还是 IK、插补、QP 的问题。
+
+### 9.1 构建与链接
+
 | 现象 | 首先核对 |
 | --- | --- |
-| `cmake`/`ninja`/`g++` 找不到 | 是否执行过 `call C:\coding\env\env.cmd` |
-| CMake 找不到 RBDL 或 Ruckig | 配置目录是否含对应包的 CMake 配置文件。RBDL 还需使用正确的 `CUSTOM_RBDL_PATH` |
-| 已经能包含头文件，链接仍报未定义符号 | 自己的目标是否使用 `target_link_libraries(... PRIVATE arm_ctrl::core)`，编译器是否与当前静态库配套（MinGW GCC 15.2） |
-| VS Code 里 clangd 报错、无法跳转 | 先构建一次生成 `build/compile_commands.json`，`.clangd` 指向该目录；改动后重启 clangd |
-| 工具位置偏了固定距离或方向 | 检查底座外参、工具相对法兰的偏置，以及目标使用的坐标系 |
-| 点雅可比算出的方向不符合预期 | 检查连杆索引是否从 0 开始，输入点是否已乘对应的 `T_world_link` 得到世界系位置 |
-| Ruckig `reset()` 或 `setTarget()` 返回 `false` | 检查关节角范围、初始速度和加速度、终点，以及是否填写了正的速度、加速度和 jerk 限值 |
-| 目标关节角合法，Ruckig 仍返回 `PositionLimit` | 检查当前速度方向和离边界的距离，整段连续轨迹含减速及重规划阶段 |
-| DAQP 返回 `Infeasible` | 检查 `q + dt*dq` 的可行空间、锁定速度是否超限、硬约束的法向和符号 |
-| DAQP 返回候选速度且有软约束违反 | 读 `max_soft_violation`，核对相关约束的单位，并按上层策略处置 |
-| IK 返回收敛，实际工具位姿仍有偏差 | 用相同模型将 `q_result` 再做一次 FK，分别对照位置、姿态，以及实际工具外参与关节跟踪误差 |
+| `cmake`、`ninja`、`g++` 找不到 | 是否执行过 `call C:\coding\env\env.cmd` |
+| CMake 找不到 Eigen/RBDL/Ruckig/DAQP | 配置目录是否含对应包的 CMake 配置文件；RBDL 还要设正确的 `CUSTOM_RBDL_PATH` |
+| 能包含头文件，链接报未定义符号 | 目标是否 `target_link_libraries(... PRIVATE arm_ctrl::core)`；编译器是否与静态库配套（MinGW GCC 15.2） |
+| 换了编译器后链接失败 | 静态库不跨工具链；在新构建目录重建 ArmControl 和依赖 |
+| 运行时报缺少 `libstdc++`/`libgcc` DLL | 当前安装版为静态链接运行库；混用其他工具链时在 PATH 中找正确运行库，或统一工具链 |
+| VS Code/clangd 报错、无法跳转 | 先构建一次生成 `build/compile_commands.json`，`.clangd` 指向该目录，改动后重启 clangd |
+| 改了库源码但调用行为没变 | 用的是已安装静态库；按 2.4 节重新构建并安装，或改用 `add_subdirectory` 源码目标 |
+
+### 9.2 模型、坐标与单位（第 3、4 节）
+
+| 现象 | 首先核对 |
+| --- | --- |
+| 工具位置偏固定距离或方向 | `base_pose_in_world`、`tool_pose_in_flange` 是否与真机一致；所有输出都在世界系 |
+| 角度换算后轨迹完全不对 | 关节角必须是弧度；度要乘 `π/180` |
+| 点雅可比方向或数值不对 | `link_index` 从 0 开始；`p_world` 必须是世界系点，局部点先乘 `T_world_link[i]` |
+| 重力补偿恒为零 | 自定义参数的连杆质量/质心没填；或用了 URDF 运动学导入（质量和惯量为零） |
+| 力矩与真机差一个固定量 | 电机附加惯量 `joint_armature_kg_m2` 未补；摩擦、负载、线缆力矩未建模 |
+| `angleLimits()` 与 URDF 不一致 | 模型只支持对称限位；URDF 的非对称原始限位保存在 `imported.joints` |
+| 模型销毁后仍使用 `home()`/`angleLimits()` 的引用 | 它们返回模型内部引用；需要跨实例生命周期时先拷贝数值 |
+| 多线程偶发错误 | 一个模型实例只由一条线程使用；每条臂/每个线程各建实例 |
+
+### 9.3 逆运动学（第 5 节）
+
+| 现象 | 首先核对 |
+| --- | --- |
+| IK 始终不收敛 | 目标是否写成底座系；是否超出可达范围；初值是否离目标太远 |
+| 姿态错、位置对 | 四元数顺序不是 WXYZ，或没有归一化 |
+| 单初值返回 `Converged` 但关节超限 | 单初值接口不检查限位；换 `inverseKinematicsMultiStart` 或自行检查 |
+| 返回 `JointLimitViolation` | 目标只能靠超限解到达；检查目标可行性和 URDF 实际限位 |
+| 偶尔跳到完全不同的构型 | 随机重启命中另一组解；传入实测 `q_current`，必要时调 `select_weight` |
+| 每拍耗时抖动 | 暖启动失败触发随机重启；用上一拍成功解作 `q_warm`，并确认目标连续 |
+| 随机序列每次都一样 | `std::mt19937` 每拍重新构造；初始化时创建一次并复用 |
+| 使用了失败时的 `q_goal` | 只在 `Converged` 时采用 `q_result`；失败时保持旧目标或停机 |
+| IK 收敛但真机工具偏 | 工具外参不准；用第 4 节 FK 复核 `q_result` 的工具位姿，并区分跟踪误差 |
+
+### 9.4 位置控制器（第 6 节）
+
+| 现象 | 首先核对 |
+| --- | --- |
+| 构造抛 `std::invalid_argument` | `dt` 是否有限且大于 0；五个限位字段是否都填了正数、`min < max` |
+| `reset()` 返回 `false` | `q` 是否在位置限位内；`dq/ddq` 是否有限且未超限 |
+| `setTarget()` 返回 `false` | 是否先成功 `reset()`；目标是否超限 |
+| `update()` 返回 `NotReady` | 没有成功的 `reset()` |
+| 实际速度/加速度超限 | 构造 `dt` 与实际调用周期不一致；必须相等 |
+| 目标合法仍返回 `PositionLimit` | 带速度冲向边界，减速段越界；提前减速或扩大限位 |
+| 失败后指令跳变 | 只有 `Working/Finished` 时使用输出；失败保持上一拍安全参考 |
+| 换目标后轨迹不连续 | 直接 `setTarget()` 会从内部当前状态重规划；若要贴合实测，先 `reset()` |
+| 多臂启动不同步 | 所有臂先完成 `reset()` 和 `setTarget()`，再同一拍开始 `update()` |
+
+### 9.5 速度 QP（第 7 节）
+
+| 现象 | 首先核对 |
+| --- | --- |
+| `Infeasible` | 是否接近关节限位导致可行区间为空；`locked` 的 `known_dq` 是否超限；硬约束是否冲突 |
+| `InvalidInput` | 输入是否有 NaN/Inf；`contact_count` 是否超过 `MaxContacts` |
+| `SoftConstraintViolated` | 读 `max_soft_violation`，核对约束单位，按上层策略降速或拒绝 |
+| 工具速度方向不对 | `desired_twist` 是否世界系；`J` 是否由本拍 `q` 计算 |
+| 约束方向反了 | 约束是 `row·dq ≥ lower_bound`；要“≤”就整体取负 |
+| 只加一条约束却影响其他臂 | 正常，约束作用在联立变量上；检查 `row` 是否只填了目标臂段 |
+| 输出速度不能直接下发位置 | QP 输出是 `dq`；先积分 `q_ref = q + dt·dq` 或交给速度环 |
+| 多线程结果错乱 | 一个 QP 实例只由一条线程使用 |
+
+### 9.6 实时性与集成
+
+| 现象 | 首先核对 |
+| --- | --- |
+| 控制循环抖动 | 模型、控制器、QP 都应在初始化阶段构造；循环内不要构造对象或做日志 I/O |
+| 偶发超时 | IK 的迭代次数不固定，预留最坏耗时；必要时减少 `max_iter`/`random_seeds` |
+| 状态不同步 | 同一拍的 `q`、`dq`、`J`、`kin` 必须来自同一次采样；不要混用上一拍缓存 |
+| 模式切换时跳变 | 切换前用当前实测状态 `reset()` 位置控制器，并同步 QP 的 `q` |
+| 运行一段时间后数值漂移 | 上层负责目标/状态的连续性；库内不做状态积分（QP 的 `dq` 需调用方积分） |
 
 库本身的构建、测试和安装命令见 [README](README.md) 与本文第 2 节。接到总线时，由应用层负责周期调度、状态同步、异常处置和最终指令下发。
