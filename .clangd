@@ -5,14 +5,14 @@ CompileFlags:
 
 ---
 If:
-  PathMatch: ['src/maintest\.cpp', 'ur5e_layered/build-armcontrol-install/include/.*\.hpp']
+  PathMatch: 'src/maintest\.cpp'
 CompileFlags:
-  # 示例和安装版头文件使用调用方的实际编译参数。
+  # 示例使用调用方的实际编译参数。
   CompilationDatabase: build-maintest/out
 
 ---
 If:
-  PathMatch: 'ur5e_layered/(include|src|tests)/.*'
+  PathMatch: 'arm_robot/(src|third_party/ArmControl/(include|src|tests))/.*'
 CompileFlags:
-  # 库源码、源版头文件和测试使用库自己的编译参数。
-  CompilationDatabase: ur5e_layered/build-library-tests
+  # 学校双臂工程与内置 ArmControl 使用工程自己的编译参数。
+  CompilationDatabase: arm_robot/build

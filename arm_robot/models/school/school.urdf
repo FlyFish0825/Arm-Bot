@@ -1,0 +1,640 @@
+<?xml version='1.0' encoding='utf-8'?>
+<robot name="scene">
+  <!-- 学校 xuexiao Xacro 和 arm_kinematics 标定。保留关节与碰撞体，夹爪固定在零位，三个桌面相对 body_base。 -->
+  <link name="base_link" />
+  <link name="body_plate">
+    <collision>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/body_plate.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="body_joint_plate" type="fixed">
+    <origin rpy="0 0 0" xyz="0 0 0" />
+    <parent link="base_link" />
+    <child link="body_plate" />
+  </joint>
+  <link name="body_base" />
+  <link name="body_left_link" />
+  <link name="body_right_link" />
+  <link name="body_middle_link">
+    <collision>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/body_middle_link.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="body_joint_base" type="fixed">
+    <origin rpy="0 0 0" xyz="0 0 1.1763" />
+    <parent link="body_plate" />
+    <child link="body_base" />
+  </joint>
+  <joint name="body_joint_left" type="fixed">
+    <origin rpy="0 -1.3614 -1.5708" xyz="-5.9285E-05 0.10253 -0.0014458" />
+    <parent link="body_base" />
+    <child link="body_left_link" />
+  </joint>
+  <joint name="body_joint_right" type="fixed">
+    <origin rpy="0 -1.3614 1.5708" xyz="-6.5522E-05 -0.10253 -0.0014374" />
+    <parent link="body_base" />
+    <child link="body_right_link" />
+  </joint>
+  <joint name="body_joint_middle" type="revolute">
+    <origin rpy="0 0 1.5708" xyz="0.15445 0.031 -0.16903" />
+    <parent link="body_base" />
+    <child link="body_middle_link" />
+    <axis xyz="0 1 0" />
+    <limit effort="5" lower="-1.2" upper="1.2" velocity="1" />
+  </joint>
+  <link name="head_base" />
+  <joint name="head_joint_base" type="fixed">
+    <origin rpy="0 0 0" xyz="0 0 0" />
+    <parent link="body_base" />
+    <child link="head_base" />
+  </joint>
+  <link name="head_link1">
+    <collision>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/head_link1.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="head_link2">
+    <collision>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/head_link2.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="head_yaw_joint" type="revolute">
+    <origin rpy="0 0 0" xyz="0.0054376 0 0.078218" />
+    <parent link="head_base" />
+    <child link="head_link1" />
+    <axis xyz="0 0 1" />
+    <limit effort="5" lower="-1.047" upper="1.047" velocity="1" />
+  </joint>
+  <joint name="head_pitch_joint" type="revolute">
+    <origin rpy="0 -1.5708 -1.5708" xyz="0.054562 0.00025 0.1315" />
+    <parent link="head_link1" />
+    <child link="head_link2" />
+    <axis xyz="0 0 1" />
+    <limit effort="5" lower="-0.14" upper="0.785" velocity="1" />
+  </joint>
+  <link name="left_arm_base">
+    <collision>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/arm_left_base.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="left_arm_joint_base" type="fixed">
+    <origin rpy="0 0 0" xyz="0 0 0" />
+    <parent link="body_left_link" />
+    <child link="left_arm_base" />
+  </joint>
+  <link name="left_arm_link1">
+    <collision>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/arm_left_link1.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="left_arm_link2">
+    <collision>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/arm_left_link2.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="left_arm_link3">
+    <collision>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/arm_left_link3.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="left_arm_link4">
+    <collision>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/arm_left_link4.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="left_arm_link5">
+    <collision>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/arm_left_link5.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="left_arm_link6">
+    <collision>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/arm_left_link6.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="left_arm_link7">
+    <collision>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/arm_left_link7.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="left_arm_end_link" />
+  <joint name="left_arm_joint1" type="revolute">
+    <origin rpy="-0.0007538394353366167 0.0 0.0" xyz="0.0 0.00011797586045641282 0.15649995553256987" />
+    <parent link="left_arm_base" />
+    <child link="left_arm_link1" />
+    <axis xyz="0 0 1" />
+    <limit effort="5" lower="-3.926" upper="3.926" velocity="5" />
+  </joint>
+  <joint name="left_arm_joint2" type="revolute">
+    <origin rpy="1.5720471041501594 0.003936133336608797 4.923216299350456e-06" xyz="7.17351206726549e-05 0.00035284918421599236 4.4133258074644417e-07" />
+    <parent link="left_arm_link1" />
+    <child link="left_arm_link2" />
+    <axis xyz="0 0 1" />
+    <limit effort="5" lower="-1.745" upper="1.745" velocity="5" />
+  </joint>
+  <joint name="left_arm_joint3" type="revolute">
+    <origin rpy="-1.5705115849141613 -0.007275697396626058 -2.07167753860751e-06" xyz="0.00013345591564562317 0.2742956331790238 7.810138935521662e-05" />
+    <parent link="left_arm_link2" />
+    <child link="left_arm_link3" />
+    <axis xyz="0 0 1" />
+    <limit effort="5" lower="-3.926" upper="3.926" velocity="5" />
+  </joint>
+  <joint name="left_arm_joint4" type="revolute">
+    <origin rpy="1.5712186370418424 0.004357825584231639 1.8403486831137587e-06" xyz="-0.024794273746856364 -0.0006099908194083134 -2.576029428505764e-07" />
+    <parent link="left_arm_link3" />
+    <child link="left_arm_link4" />
+    <axis xyz="0 0 1" />
+    <limit effort="5" lower="-1.745" upper="2.617" velocity="5" />
+  </joint>
+  <joint name="left_arm_joint5" type="revolute">
+    <origin rpy="-1.5727419365076298 -0.007862710274130387 1.529762715596733e-05" xyz="0.02517766071586009 0.2653405147611214 -0.0005162337762758161" />
+    <parent link="left_arm_link4" />
+    <child link="left_arm_link5" />
+    <axis xyz="0 0 1" />
+    <limit effort="5" lower="-3.926" upper="3.926" velocity="5" />
+  </joint>
+  <joint name="left_arm_joint6" type="revolute">
+    <origin rpy="1.3209377060926193 -1.5660836348047733 0.2498559601370128" xyz="0.00019645812323010748 -5.264746143849481e-05 6.134953712554012e-08" />
+    <parent link="left_arm_link5" />
+    <child link="left_arm_link6" />
+    <axis xyz="0 0 1" />
+    <limit effort="5" lower="-1.57" upper="1.57" velocity="5" />
+  </joint>
+  <joint name="left_arm_joint7" type="revolute">
+    <origin rpy="1.5704130874367488 0.0 0.0" xyz="0.07077416987894519 0.0 0.0" />
+    <parent link="left_arm_link6" />
+    <child link="left_arm_link7" />
+    <axis xyz="0 0 1" />
+    <limit effort="5" lower="-1.57" upper="1.57" velocity="5" />
+  </joint>
+  <joint name="left_arm_joint_end" type="fixed">
+    <origin rpy="0 0 0" xyz="0.084 0 0" />
+    <parent link="left_arm_link7" />
+    <child link="left_arm_end_link" />
+  </joint>
+  <link name="right_arm_base">
+    <collision>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/arm_right_base.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="right_arm_joint_base" type="fixed">
+    <origin rpy="0 0 0" xyz="0 0 0" />
+    <parent link="body_right_link" />
+    <child link="right_arm_base" />
+  </joint>
+  <link name="right_arm_link1">
+    <collision>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/arm_right_link1.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="right_arm_link2">
+    <collision>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/arm_right_link2.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="right_arm_link3">
+    <collision>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/arm_right_link3.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="right_arm_link4">
+    <collision>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/arm_right_link4.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="right_arm_link5">
+    <collision>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/arm_right_link5.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="right_arm_link6">
+    <collision>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/arm_right_link6.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="right_arm_link7">
+    <collision>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/arm_right_link7.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="right_arm_end_link" />
+  <joint name="right_arm_joint1" type="revolute">
+    <origin rpy="0.00445085320321497 0.0 0.0" xyz="0.0 -0.0006965562264904129 0.15649844986268502" />
+    <parent link="right_arm_base" />
+    <child link="right_arm_link1" />
+    <axis xyz="0 0 1" />
+    <limit effort="5" lower="-3.926" upper="3.926" velocity="5" />
+  </joint>
+  <joint name="right_arm_joint2" type="revolute">
+    <origin rpy="1.5716841456543713 -0.010996967403557484 -9.763120838983696e-06" xyz="0.00019859871093197556 -0.00017666596848745509 -1.5683793591140864e-07" />
+    <parent link="right_arm_link1" />
+    <child link="right_arm_link2" />
+    <axis xyz="0 0 1" />
+    <limit effort="5" lower="-1.745" upper="1.745" velocity="5" />
+  </joint>
+  <joint name="right_arm_joint3" type="revolute">
+    <origin rpy="-1.571500468118193 -0.0038348155447848987 2.7002459203422103e-06" xyz="0.0003786863649449192 0.2745443295282588 -0.00019331661799936483" />
+    <parent link="right_arm_link2" />
+    <child link="right_arm_link3" />
+    <axis xyz="0 0 1" />
+    <limit effort="5" lower="-3.926" upper="3.926" velocity="5" />
+  </joint>
+  <joint name="right_arm_joint4" type="revolute">
+    <origin rpy="1.5707751724536458 -0.02431781283919319 5.143766112338974e-07" xyz="-0.02530215819202999 -0.00031564894851184434 6.6753713263006976e-09" />
+    <parent link="right_arm_link3" />
+    <child link="right_arm_link4" />
+    <axis xyz="0 0 1" />
+    <limit effort="5" lower="-1.745" upper="2.617" velocity="5" />
+  </joint>
+  <joint name="right_arm_joint5" type="revolute">
+    <origin rpy="-1.5728177937873706 0.007708092886732656 -1.5581522271845243e-05" xyz="0.025290411567702897 0.26543587654764583 -0.0005365546538520599" />
+    <parent link="right_arm_link4" />
+    <child link="right_arm_link5" />
+    <axis xyz="0 0 1" />
+    <limit effort="5" lower="-3.926" upper="3.926" velocity="5" />
+  </joint>
+  <joint name="right_arm_joint6" type="revolute">
+    <origin rpy="-1.6314533487700331 -1.564320990422848 -3.080936900167285" xyz="-0.00026790057412267513 9.381297774846074e-05 3.6824511138679464e-08" />
+    <parent link="right_arm_link5" />
+    <child link="right_arm_link6" />
+    <axis xyz="0 0 1" />
+    <limit effort="5" lower="-1.57" upper="1.57" velocity="5" />
+  </joint>
+  <joint name="right_arm_joint7" type="revolute">
+    <origin rpy="1.5682174344073347 0.0 0.0" xyz="0.07179927537164112 0.0 0.0" />
+    <parent link="right_arm_link6" />
+    <child link="right_arm_link7" />
+    <axis xyz="0 0 1" />
+    <limit effort="5" lower="-1.57" upper="1.57" velocity="5" />
+  </joint>
+  <joint name="right_arm_joint_end" type="fixed">
+    <origin rpy="0 0 0" xyz="0.084 0 0" />
+    <parent link="right_arm_link7" />
+    <child link="right_arm_end_link" />
+  </joint>
+  <link name="left_hand_transfer_base">
+    <collision>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/hand_tool_transfer_base.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="left_hand_joint_transfer_base" type="fixed">
+    <origin rpy="0 0 0" xyz="0 0 0" />
+    <parent link="left_arm_end_link" />
+    <child link="left_hand_transfer_base" />
+  </joint>
+  <link name="left_hand_transfer_end" />
+  <joint name="left_hand_joint_transfer_end" type="fixed">
+    <origin rpy="-1.5708 0 -1.5708" xyz="0.0495 0 0.0002853" />
+    <parent link="left_hand_transfer_base" />
+    <child link="left_hand_transfer_end" />
+  </joint>
+  <joint name="left_hand_gripper_base_joint" type="fixed">
+    <parent link="left_hand_transfer_end" />
+    <child link="left_hand_gripper_base_link" />
+    <origin rpy="0 0 0" xyz="0 0 0" />
+  </joint>
+  <link name="left_hand_gripper_base_link">
+    <collision>
+      <geometry>
+        <mesh filename="meshes/hand_tool_robotiq_85_robotiq_base.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="left_hand_gripper_finger1_joint" type="fixed">
+    <parent link="left_hand_gripper_base_link" />
+    <child link="left_hand_gripper_finger1_knuckle_link" />
+    <origin rpy="0 0 0" xyz="0.03060114 0.0 0.05490452" />
+  </joint>
+  <link name="left_hand_gripper_finger1_knuckle_link">
+    <collision>
+      <geometry>
+        <mesh filename="meshes/hand_tool_robotiq_85_left_knuckle.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="left_hand_gripper_finger2_joint" type="fixed">
+    <parent link="left_hand_gripper_base_link" />
+    <child link="left_hand_gripper_finger2_knuckle_link" />
+    <origin rpy="0 0 0" xyz="-0.03060114 0.0 0.05490452" />
+  </joint>
+  <link name="left_hand_gripper_finger2_knuckle_link">
+    <collision>
+      <geometry>
+        <mesh filename="meshes/hand_tool_robotiq_85_right_knuckle.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="left_hand_gripper_finger1_finger_joint" type="fixed">
+    <parent link="left_hand_gripper_finger1_knuckle_link" />
+    <child link="left_hand_gripper_finger1_finger_link" />
+    <origin rpy="0 0 0" xyz="0.03152616 0.0 -0.00376347" />
+  </joint>
+  <link name="left_hand_gripper_finger1_finger_link">
+    <collision>
+      <geometry>
+        <mesh filename="meshes/hand_tool_robotiq_85_left_finger.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="left_hand_gripper_finger2_finger_joint" type="fixed">
+    <parent link="left_hand_gripper_finger2_knuckle_link" />
+    <child link="left_hand_gripper_finger2_finger_link" />
+    <origin rpy="0 0 0" xyz="-0.03152616 0.0 -0.00376347" />
+  </joint>
+  <link name="left_hand_gripper_finger2_finger_link">
+    <collision>
+      <geometry>
+        <mesh filename="meshes/hand_tool_robotiq_85_right_finger.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="left_hand_gripper_finger1_inner_knuckle_joint" type="fixed">
+    <parent link="left_hand_gripper_base_link" />
+    <child link="left_hand_gripper_finger1_inner_knuckle_link" />
+    <origin rpy="0 0 0" xyz="0.0127 0.0 0.06142" />
+  </joint>
+  <link name="left_hand_gripper_finger1_inner_knuckle_link">
+    <collision>
+      <geometry>
+        <mesh filename="meshes/hand_tool_robotiq_85_left_inner_knuckle.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="left_hand_gripper_finger2_inner_knuckle_joint" type="fixed">
+    <parent link="left_hand_gripper_base_link" />
+    <child link="left_hand_gripper_finger2_inner_knuckle_link" />
+    <origin rpy="0 0 0" xyz="-0.0127 0.0 0.06142" />
+  </joint>
+  <link name="left_hand_gripper_finger2_inner_knuckle_link">
+    <collision>
+      <geometry>
+        <mesh filename="meshes/hand_tool_robotiq_85_right_inner_knuckle.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="left_hand_gripper_finger1_finger_tip_joint" type="fixed">
+    <parent link="left_hand_gripper_finger1_finger_link" />
+    <child link="left_hand_gripper_finger1_finger_tip_link" />
+    <origin rpy="0 0 0" xyz="0.00563134 0.0 0.04718515" />
+  </joint>
+  <link name="left_hand_gripper_finger1_finger_tip_link">
+    <collision>
+      <geometry>
+        <mesh filename="meshes/hand_tool_robotiq_85_left_finger_tip.stl" />
+      </geometry>
+      <surface>
+        <friction>
+          <ode>
+            <mu1>100000.0</mu1>
+            <mu2>100000.0</mu2>
+          </ode>
+        </friction>
+      </surface>
+    </collision>
+  </link>
+  <joint name="left_hand_gripper_finger2_finger_tip_joint" type="fixed">
+    <parent link="left_hand_gripper_finger2_finger_link" />
+    <child link="left_hand_gripper_finger2_finger_tip_link" />
+    <origin rpy="0 0 0" xyz="-0.00563134 0.0 0.04718515" />
+  </joint>
+  <link name="left_hand_gripper_finger2_finger_tip_link">
+    <collision>
+      <geometry>
+        <mesh filename="meshes/hand_tool_robotiq_85_right_finger_tip.stl" />
+      </geometry>
+      <surface>
+        <friction>
+          <ode>
+            <mu1>100000.0</mu1>
+            <mu2>100000.0</mu2>
+          </ode>
+        </friction>
+      </surface>
+    </collision>
+  </link>
+  <link name="right_hand_transfer_base">
+    <collision>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/hand_tool_transfer_base.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="right_hand_joint_transfer_base" type="fixed">
+    <origin rpy="0 0 0" xyz="0 0 0" />
+    <parent link="right_arm_end_link" />
+    <child link="right_hand_transfer_base" />
+  </joint>
+  <link name="right_hand_transfer_end" />
+  <joint name="right_hand_joint_transfer_end" type="fixed">
+    <origin rpy="-1.5708 0 -1.5708" xyz="0.0495 0 0.0002853" />
+    <parent link="right_hand_transfer_base" />
+    <child link="right_hand_transfer_end" />
+  </joint>
+  <link name="right_hand_base">
+    <collision>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/hand_tool_right_base.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="right_hand_joint_base" type="fixed">
+    <origin rpy="1.573 -1.573 0" xyz="0 0 0" />
+    <parent link="right_hand_transfer_end" />
+    <child link="right_hand_base" />
+  </joint>
+  <link name="right_hand_link1">
+    <collision>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/hand_tool_right_link1.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="right_hand_link2">
+    <collision>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/hand_tool_right_link2.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="right_hand_joint_link1" type="fixed">
+    <origin rpy="0 0 0" xyz="0.0914 -0.04095 0.01815" />
+    <parent link="right_hand_base" />
+    <child link="right_hand_link1" />
+  </joint>
+  <joint name="right_hand_joint_link2" type="fixed">
+    <origin rpy="0 0 0" xyz="0.0914 0.035659 -0.01815" />
+    <parent link="right_hand_base" />
+    <child link="right_hand_link2" />
+  </joint>
+  <link name="left_eef" />
+  <joint name="left_eef_joint" type="fixed">
+    <origin rpy="0 0 0" xyz="0.21164 0 0" />
+    <parent link="left_arm_end_link" />
+    <child link="left_eef" />
+  </joint>
+  <link name="left_eef_request_collision_box">
+    <collision>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <box size="0.045 0.045 0.045" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="left_eef_request_collision_box_joint" type="fixed">
+    <origin rpy="0 0 0" xyz="0 0 0" />
+    <parent link="left_eef" />
+    <child link="left_eef_request_collision_box" />
+  </joint>
+  <link name="right_eef" />
+  <joint name="right_eef_joint" type="fixed">
+    <origin rpy="0 0 0" xyz="0.264 0 -0.0456" />
+    <parent link="right_arm_end_link" />
+    <child link="right_eef" />
+  </joint>
+  <link name="left_arm_cam">
+    <collision>
+      <origin rpy="0 0 0" xyz="-0.01 0.035 0" />
+      <geometry>
+        <box size="0.025 0.025 0.025" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="left_joint_cam" type="fixed">
+    <origin rpy="0 0.43633 0" xyz="0.10586 0 0.09515" />
+    <parent link="left_arm_end_link" />
+    <child link="left_arm_cam" />
+  </joint>
+  <link name="right_arm_cam" />
+  <joint name="right_joint_cam" type="fixed">
+    <origin rpy="0 0.43633 0" xyz="0.10586 0 0.09515" />
+    <parent link="right_arm_end_link" />
+    <child link="right_arm_cam" />
+  </joint>
+  <link name="body_cam" />
+  <joint name="body_joint_cam" type="fixed">
+    <origin rpy="0 0 0" xyz="0.04 0 0" />
+    <parent link="body_middle_link" />
+    <child link="body_cam" />
+  </joint>
+  <link name="body_cam1" />
+  <joint name="body_joint_cam1" type="fixed">
+    <origin rpy="0 0 0" xyz="0.091 0 -0.0028" />
+    <parent link="body_base" />
+    <child link="body_cam1" />
+  </joint>
+  <link name="body_cam2" />
+  <joint name="body_joint_cam2" type="fixed">
+    <origin rpy="0 0 0" xyz="0.03685 0 0" />
+    <parent link="body_middle_link" />
+    <child link="body_cam2" />
+  </joint>
+  <link name="head_cam" />
+  <joint name="head_joint_cam" type="fixed">
+    <origin rpy="1.5708 0 1.7453" xyz="0.08928 0.04648 0" />
+    <parent link="head_link2" />
+    <child link="head_cam" />
+  </joint>
+  <link name="front_table">
+    <collision>
+      <geometry>
+        <box size="0.63 1.32 0.035" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="front_table_fixed" type="fixed">
+    <parent link="body_base" />
+    <child link="front_table" />
+    <origin xyz="0.585 0.020 -0.40704" rpy="-0.002118 0.000842 0" />
+  </joint>
+  <link name="left_table">
+    <collision>
+      <geometry>
+        <box size="1.20 0.40 0.035" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="left_table_fixed" type="fixed">
+    <parent link="body_base" />
+    <child link="left_table" />
+    <origin xyz="-0.407 0.577 -0.5835" rpy="0 0 0" />
+  </joint>
+  <link name="right_table">
+    <collision>
+      <geometry>
+        <box size="1.20 0.40 0.035" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="right_table_fixed" type="fixed">
+    <parent link="body_base" />
+    <child link="right_table" />
+    <origin xyz="-0.407 -0.577 -0.5835" rpy="0 0 0" />
+  </joint>
+</robot>

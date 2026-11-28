@@ -1,0 +1,184 @@
+<mujoco model="scene">
+  <compiler angle="radian"/>
+
+  <asset>
+    <mesh name="body_plate" content_type="model/stl" file="meshes/body_plate.STL"/>
+    <mesh name="body_middle_link" content_type="model/stl" file="meshes/body_middle_link.STL"/>
+    <mesh name="head_link1" content_type="model/stl" file="meshes/head_link1.STL"/>
+    <mesh name="head_link2" content_type="model/stl" file="meshes/head_link2.STL"/>
+    <mesh name="arm_left_base" content_type="model/stl" file="meshes/arm_left_base.STL"/>
+    <mesh name="arm_left_link1" content_type="model/stl" file="meshes/arm_left_link1.STL"/>
+    <mesh name="arm_left_link2" content_type="model/stl" file="meshes/arm_left_link2.STL"/>
+    <mesh name="arm_left_link3" content_type="model/stl" file="meshes/arm_left_link3.STL"/>
+    <mesh name="arm_left_link4" content_type="model/stl" file="meshes/arm_left_link4.STL"/>
+    <mesh name="arm_left_link5" content_type="model/stl" file="meshes/arm_left_link5.STL"/>
+    <mesh name="arm_left_link6" content_type="model/stl" file="meshes/arm_left_link6.STL"/>
+    <mesh name="arm_left_link7" content_type="model/stl" file="meshes/arm_left_link7.STL"/>
+    <mesh name="arm_right_base" content_type="model/stl" file="meshes/arm_right_base.STL"/>
+    <mesh name="arm_right_link1" content_type="model/stl" file="meshes/arm_right_link1.STL"/>
+    <mesh name="arm_right_link2" content_type="model/stl" file="meshes/arm_right_link2.STL"/>
+    <mesh name="arm_right_link3" content_type="model/stl" file="meshes/arm_right_link3.STL"/>
+    <mesh name="arm_right_link4" content_type="model/stl" file="meshes/arm_right_link4.STL"/>
+    <mesh name="arm_right_link5" content_type="model/stl" file="meshes/arm_right_link5.STL"/>
+    <mesh name="arm_right_link6" content_type="model/stl" file="meshes/arm_right_link6.STL"/>
+    <mesh name="arm_right_link7" content_type="model/stl" file="meshes/arm_right_link7.STL"/>
+    <mesh name="hand_tool_transfer_base" content_type="model/stl" file="meshes/hand_tool_transfer_base.STL"/>
+    <mesh name="hand_tool_robotiq_85_robotiq_base" content_type="model/stl" file="meshes/hand_tool_robotiq_85_robotiq_base.stl"/>
+    <mesh name="hand_tool_robotiq_85_left_knuckle" content_type="model/stl" file="meshes/hand_tool_robotiq_85_left_knuckle.stl"/>
+    <mesh name="hand_tool_robotiq_85_right_knuckle" content_type="model/stl" file="meshes/hand_tool_robotiq_85_right_knuckle.stl"/>
+    <mesh name="hand_tool_robotiq_85_left_finger" content_type="model/stl" file="meshes/hand_tool_robotiq_85_left_finger.stl"/>
+    <mesh name="hand_tool_robotiq_85_right_finger" content_type="model/stl" file="meshes/hand_tool_robotiq_85_right_finger.stl"/>
+    <mesh name="hand_tool_robotiq_85_left_inner_knuckle" content_type="model/stl" file="meshes/hand_tool_robotiq_85_left_inner_knuckle.stl"/>
+    <mesh name="hand_tool_robotiq_85_right_inner_knuckle" content_type="model/stl" file="meshes/hand_tool_robotiq_85_right_inner_knuckle.stl"/>
+    <mesh name="hand_tool_robotiq_85_left_finger_tip" content_type="model/stl" file="meshes/hand_tool_robotiq_85_left_finger_tip.stl"/>
+    <mesh name="hand_tool_robotiq_85_right_finger_tip" content_type="model/stl" file="meshes/hand_tool_robotiq_85_right_finger_tip.stl"/>
+    <mesh name="hand_tool_right_base" content_type="model/stl" file="meshes/hand_tool_right_base.STL"/>
+    <mesh name="hand_tool_right_link1" content_type="model/stl" file="meshes/hand_tool_right_link1.STL"/>
+    <mesh name="hand_tool_right_link2" content_type="model/stl" file="meshes/hand_tool_right_link2.STL"/>
+  </asset>
+
+  <worldbody>
+    <geom pos="0 0 0" quat="1 0 0 0" type="mesh" mesh="body_plate"/>
+    <frame pos="0 0 1.1763">
+      <frame pos="-5.9285e-05 0.10253 -0.0014458" quat="0.549515 -0.445009 -0.445008 -0.549517">
+        <geom pos="0 0 0" quat="1 0 0 0" type="mesh" mesh="arm_left_base"/>
+        <body name="left_arm_link1" pos="0 0.000117976 0.1565" quat="1 -0.00037692 0 0">
+          <joint name="left_arm_joint1" range="-3.926 3.926" actuatorfrcrange="-80 80" armature="0.1" damping="0.5"/>
+          <geom quat="1 0 0 0" type="mesh" mesh="arm_left_link1"/>
+          <body name="left_arm_link2" pos="7.17351e-05 0.000352849 4.41333e-07" quat="0.706663 0.707547 0.0013925 -0.00139076">
+            <joint name="left_arm_joint2" range="-1.745 1.745" actuatorfrcrange="-80 80" armature="0.1" damping="0.5"/>
+            <geom quat="1 0 0 0" type="mesh" mesh="arm_left_link2"/>
+            <body name="left_arm_link3" pos="0.000133456 0.274296 7.81014e-05" quat="0.707203 -0.707001 -0.00257198 -0.00257271">
+              <joint name="left_arm_joint3" range="-3.926 3.926" actuatorfrcrange="-80 80" armature="0.1" damping="0.5"/>
+              <geom type="mesh" mesh="arm_left_link3"/>
+              <body name="left_arm_link4" pos="-0.0247943 -0.000609991 -2.57603e-07" quat="0.706956 0.707254 0.00154105 -0.0015404">
+                <joint name="left_arm_joint4" range="-1.745 2.617" actuatorfrcrange="-80 80" armature="0.1" damping="0.5"/>
+                <geom quat="1 0 0 0" type="mesh" mesh="arm_left_link4"/>
+                <body name="left_arm_link5" pos="0.0251777 0.265341 -0.000516234" quat="0.706413 -0.707789 -0.00278259 -0.00277718">
+                  <joint name="left_arm_joint5" range="-3.926 3.926" actuatorfrcrange="-80 80" armature="0.1" damping="0.5"/>
+                  <geom type="mesh" mesh="arm_left_link5"/>
+                  <body name="left_arm_link6" pos="0.000196458 -5.26475e-05 6.13495e-08" quat="0.501432 0.500848 -0.498566 0.499148">
+                    <joint name="left_arm_joint6" range="-1.57 1.57" actuatorfrcrange="-80 80" armature="0.1" damping="0.5"/>
+                    <geom pos="0 0 0" quat="1 0 0 0" type="mesh" mesh="arm_left_link6"/>
+                    <body name="left_arm_link7" pos="0.0707742 0 0" quat="0.707242 0.706971 0 0">
+                      <joint name="left_arm_joint7" range="-1.57 1.57" actuatorfrcrange="-80 80" armature="0.1" damping="0.5"/>
+                      <geom quat="1 0 0 0" type="mesh" mesh="arm_left_link7"/>
+                      <frame pos="0.084 0 0">
+                        <geom quat="1 0 0 0" type="mesh" mesh="hand_tool_transfer_base"/>
+                        <frame pos="0.0495 0 0.0002853" quat="0.499998 -0.5 0.500002 -0.5">
+                          <geom quat="1 0 0 0" type="mesh" mesh="hand_tool_robotiq_85_robotiq_base"/>
+                          <frame pos="0.0306011 0 0.0549045">
+                            <geom quat="1 0 0 0" type="mesh" mesh="hand_tool_robotiq_85_left_knuckle"/>
+                            <frame pos="0.0315262 0 -0.00376347">
+                              <geom type="mesh" mesh="hand_tool_robotiq_85_left_finger"/>
+                              <frame pos="0.00563134 0 0.0471852">
+                                <geom quat="1 0 0 0" type="mesh" mesh="hand_tool_robotiq_85_left_finger_tip"/>
+                              </frame>
+                            </frame>
+                          </frame>
+                          <frame pos="-0.0306011 0 0.0549045">
+                            <geom quat="1 0 0 0" type="mesh" mesh="hand_tool_robotiq_85_right_knuckle"/>
+                            <frame pos="-0.0315262 0 -0.00376347">
+                              <geom type="mesh" mesh="hand_tool_robotiq_85_right_finger"/>
+                              <frame pos="-0.00563134 0 0.0471852">
+                                <geom quat="1 0 0 0" type="mesh" mesh="hand_tool_robotiq_85_right_finger_tip"/>
+                              </frame>
+                            </frame>
+                          </frame>
+                          <frame pos="0.0127 0 0.06142">
+                            <geom type="mesh" mesh="hand_tool_robotiq_85_left_inner_knuckle"/>
+                          </frame>
+                          <frame pos="-0.0127 0 0.06142">
+                            <geom type="mesh" mesh="hand_tool_robotiq_85_right_inner_knuckle"/>
+                          </frame>
+                        </frame>
+                        <frame pos="0.21164 0 0">
+                          <geom size="0.0225 0.0225 0.0225" type="box"/>
+                        </frame>
+                        <frame pos="0.10586 0 0.09515" quat="0.976296 0 0.216438 0">
+                          <geom size="0.0125 0.0125 0.0125" pos="-0.01 0.035 0" type="box"/>
+                        </frame>
+                      </frame>
+                    </body>
+                  </body>
+                </body>
+              </body>
+            </body>
+          </body>
+        </body>
+      </frame>
+      <frame pos="-6.5522e-05 -0.10253 -0.0014374" quat="0.549515 0.445009 -0.445008 0.549517">
+        <geom pos="0 0 0" quat="1 0 0 0" type="mesh" mesh="arm_right_base"/>
+        <body name="right_arm_link1" pos="0 -0.000696556 0.156498" quat="0.999998 0.00222542 0 0">
+          <joint name="right_arm_joint1" range="-3.926 3.926" actuatorfrcrange="-80 80" armature="0.1" damping="0.5"/>
+          <geom quat="1 0 0 0" type="mesh" mesh="arm_right_link1"/>
+          <body name="right_arm_link2" pos="0.000198599 -0.000176666 -1.56838e-07" quat="0.706782 0.70741 -0.00388972 0.00388627">
+            <joint name="right_arm_joint2" range="-1.745 1.745" actuatorfrcrange="-80 80" armature="0.1" damping="0.5"/>
+            <geom quat="1 0 0 0" type="mesh" mesh="arm_right_link2"/>
+            <body name="right_arm_link3" pos="0.000378686 0.274544 -0.000193317" quat="0.706856 -0.707354 -0.00135629 -0.00135533">
+              <joint name="right_arm_joint3" range="-3.926 3.926" actuatorfrcrange="-80 80" armature="0.1" damping="0.5"/>
+              <geom type="mesh" mesh="arm_right_link3"/>
+              <body name="right_arm_link4" pos="-0.0253022 -0.000315649 6.67537e-09" quat="0.707062 0.707047 -0.00859734 0.00859752">
+                <joint name="right_arm_joint4" range="-1.745 2.617" actuatorfrcrange="-80 80" armature="0.1" damping="0.5"/>
+                <geom quat="1 0 0 0" type="mesh" mesh="arm_right_link4"/>
+                <body name="right_arm_link5" pos="0.0252904 0.265436 -0.000536555" quat="0.706386 -0.707816 0.00272797 0.00272247">
+                  <joint name="right_arm_joint5" range="-3.926 3.926" actuatorfrcrange="-80 80" armature="0.1" damping="0.5"/>
+                  <geom type="mesh" mesh="arm_right_link5"/>
+                  <body name="right_arm_link6" pos="-0.000267901 9.3813e-05 3.68245e-08" quat="-0.498284 -0.498479 0.501712 -0.501515">
+                    <joint name="right_arm_joint6" range="-1.57 1.57" actuatorfrcrange="-80 80" armature="0.1" damping="0.5"/>
+                    <geom pos="0 0 0" quat="1 0 0 0" type="mesh" mesh="arm_right_link6"/>
+                    <body name="right_arm_link7" pos="0.0717993 0 0" quat="0.708018 0.706194 0 0">
+                      <joint name="right_arm_joint7" range="-1.57 1.57" actuatorfrcrange="-80 80" armature="0.1" damping="0.5"/>
+                      <geom quat="1 0 0 0" type="mesh" mesh="arm_right_link7"/>
+                      <frame pos="0.084 0 0">
+                        <geom quat="1 0 0 0" type="mesh" mesh="hand_tool_transfer_base"/>
+                        <frame pos="0.0495 0 0.0002853" quat="0.499998 -0.5 0.500002 -0.5">
+                          <frame quat="0.498898 0.499999 -0.499999 0.501102">
+                            <geom pos="0 0 0" quat="1 0 0 0" type="mesh" mesh="hand_tool_right_base"/>
+                            <frame pos="0.0914 -0.04095 0.01815">
+                              <geom pos="0 0 0" quat="1 0 0 0" type="mesh" mesh="hand_tool_right_link1"/>
+                            </frame>
+                            <frame pos="0.0914 0.035659 -0.01815">
+                              <geom pos="0 0 0" quat="1 0 0 0" type="mesh" mesh="hand_tool_right_link2"/>
+                            </frame>
+                          </frame>
+                        </frame>
+                        <frame pos="0.264 0 -0.0456"/>
+                        <frame pos="0.10586 0 0.09515" quat="0.976296 0 0.216438 0"/>
+                      </frame>
+                    </body>
+                  </body>
+                </body>
+              </body>
+            </body>
+          </body>
+        </body>
+      </frame>
+      <body name="body_middle_link" pos="0.15445 0.031 -0.16903" quat="0.707105 0 0 0.707108">
+        <!-- body_joint_middle welded: arm-only control -->
+        <geom quat="1 0 0 0" type="mesh" mesh="body_middle_link"/>
+        <frame pos="0.04 0 0"/>
+        <frame pos="0.03685 0 0"/>
+      </body>
+      <body name="head_link1" pos="0.0054376 0 0.078218">
+        <!-- head_yaw_joint welded: arm-only control -->
+        <geom quat="1 0 0 0" type="mesh" mesh="head_link1"/>
+        <body name="head_link2" pos="0.054562 0.00025 0.1315" quat="0.499998 -0.500002 -0.5 -0.5">
+          <!-- head_pitch_joint welded: arm-only control -->
+          <geom pos="0 0 0" quat="1 0 0 0" type="mesh" mesh="head_link2"/>
+          <frame pos="0.08928 0.04648 0" quat="0.454527 0.454528 0.54167 0.541668"/>
+        </body>
+      </body>
+      <frame pos="0.091 0 -0.0028"/>
+      <frame pos="0.585 0.02 -0.40704" quat="0.999999 -0.001059 0.000421 4.45839e-07">
+        <geom size="0.315 0.66 0.0175" type="box"/>
+      </frame>
+      <frame pos="-0.407 0.577 -0.5835">
+        <geom size="0.6 0.2 0.0175" type="box"/>
+      </frame>
+      <frame pos="-0.407 -0.577 -0.5835">
+        <geom size="0.6 0.2 0.0175" type="box"/>
+      </frame>
+    </frame>
+  </worldbody>
+</mujoco>

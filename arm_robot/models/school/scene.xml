@@ -1,0 +1,43 @@
+<mujoco model="school scene">
+  <include file="school.xml"/>
+
+  <statistic center="0 0 1.0" extent="2.2"/>
+
+  <visual>
+    <global offwidth="1280" offheight="720" elevation="-20" azimuth="120"/>
+    <headlight ambient=".5 .5 .5" diffuse=".5 .5 .5" specular="0 0 0"/>
+  </visual>
+
+  <asset>
+    <texture name="skybox" type="skybox" builtin="gradient"
+             rgb1="0.28 0.48 0.72" rgb2="0.02 0.03 0.08"
+             width="256" height="1536"/>
+    <texture name="grid" type="2d" builtin="checker"
+             rgb1="0.15 0.25 0.35" rgb2="0.24 0.34 0.45"
+             width="256" height="256"/>
+    <material name="grid" texture="grid" texrepeat="10 10" texuniform="true"/>
+  </asset>
+
+  <worldbody>
+    <light name="key" directional="true" pos="0 0 4" dir="0 0 -1"
+           diffuse=".6 .6 .6" castshadow="false"/>
+    <geom name="floor" type="plane" size="5 5 0.05" material="grid"/>
+  </worldbody>
+
+  <actuator>
+    <motor name="motor_left_arm_joint1"  joint="left_arm_joint1"  ctrlrange="-80 80"/>
+    <motor name="motor_left_arm_joint2"  joint="left_arm_joint2"  ctrlrange="-80 80"/>
+    <motor name="motor_left_arm_joint3"  joint="left_arm_joint3"  ctrlrange="-80 80"/>
+    <motor name="motor_left_arm_joint4"  joint="left_arm_joint4"  ctrlrange="-80 80"/>
+    <motor name="motor_left_arm_joint5"  joint="left_arm_joint5"  ctrlrange="-80 80"/>
+    <motor name="motor_left_arm_joint6"  joint="left_arm_joint6"  ctrlrange="-80 80"/>
+    <motor name="motor_left_arm_joint7"  joint="left_arm_joint7"  ctrlrange="-80 80"/>
+    <motor name="motor_right_arm_joint1" joint="right_arm_joint1" ctrlrange="-80 80"/>
+    <motor name="motor_right_arm_joint2" joint="right_arm_joint2" ctrlrange="-80 80"/>
+    <motor name="motor_right_arm_joint3" joint="right_arm_joint3" ctrlrange="-80 80"/>
+    <motor name="motor_right_arm_joint4" joint="right_arm_joint4" ctrlrange="-80 80"/>
+    <motor name="motor_right_arm_joint5" joint="right_arm_joint5" ctrlrange="-80 80"/>
+    <motor name="motor_right_arm_joint6" joint="right_arm_joint6" ctrlrange="-80 80"/>
+    <motor name="motor_right_arm_joint7" joint="right_arm_joint7" ctrlrange="-80 80"/>
+  </actuator>
+</mujoco>
