@@ -41,6 +41,13 @@ target_compile_definitions(school_urdf_fk PRIVATE
 )
 target_link_libraries(school_urdf_fk PRIVATE arm_urdf)
 
+# URDF 惯性导入与平行轴合并单元测试。
+add_executable(urdf_inertia_test tests/urdf_inertia_test.cpp)
+target_compile_definitions(urdf_inertia_test PRIVATE
+    ARM_URDF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/models/school/school.urdf"
+)
+target_link_libraries(urdf_inertia_test PRIVATE arm_urdf)
+
 # 仿真 SDK 只在启用仿真目标时查找和复制。
 if(NOT ARM_BUILD_SIMULATION)
     return()
