@@ -34,7 +34,11 @@ target_compile_features(arm_urdf PUBLIC cxx_std_17)
 target_include_directories(arm_urdf PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(arm_urdf PUBLIC arm_ctrl::core PRIVATE tinyxml2::tinyxml2)
 
-add_executable(school_urdf_fk src/school_urdf_fk.cpp)
+# 独立的 URDF 正运动学验证/测试程序位于 tests/ 目录。
+add_executable(school_urdf_fk tests/school_urdf_fk.cpp)
+target_compile_definitions(school_urdf_fk PRIVATE
+    ARM_URDF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/models/school/school.urdf"
+)
 target_link_libraries(school_urdf_fk PRIVATE arm_urdf)
 
 # 仿真 SDK 只在启用仿真目标时查找和复制。
