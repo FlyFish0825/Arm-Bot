@@ -1,3 +1,4 @@
+// PositionController（Ruckig 插补器）单元测试：校验未初始化保护、限幅运动、平稳到达及超程拦截。
 #include "arm_ctrl/position_controller.hpp"
 #include "test_support.hpp"
 
@@ -5,6 +6,9 @@
 
 using namespace arm_ctrl;
 
+// 功能：运行点对点轨迹插补及临近限位过冲拒绝测试。
+// 输入：无。
+// 输出：全部断言通过返回 0，失败则终止。
 int main() {
     constexpr double dt = 0.002;
     JointLimits limits;
@@ -16,11 +20,13 @@ int main() {
     PositionController controller(dt, limits);
     [[maybe_unused]] const NoEigenMalloc guard;
 
+    // 1. 校验未调用 reset 前拒绝运行，且拒绝越界目标。
     JointMotionState state;
     require(controller.update(state) == PositionStepStatus::NotReady, "uninitialized interpolation ran");
     require(controller.reset(state), "Ruckig reset failed");
     require(!controller.setTarget(JointVec::Constant(2.1)), "accepted a target outside position bounds");
 
+    // 2. 校验完整点到点轨迹在每拍均满足速度/加速度/jerk 约束，并最终平稳停在目标点。
     JointVec target;
     target << 0.7, -0.35, 0.1, 0.0, 0.25, -0.18;
     require(controller.setTarget(target), "Ruckig target registration failed");
@@ -44,7 +50,7 @@ int main() {
     require(state.q.isApprox(target, 1e-9) && state.dq.isZero(1e-9) && state.ddq.isZero(1e-9),
             "finished trajectory did not stop at the target");
 
-    // 当前正朝限位移动，有限减速度下不可避免越界。目标本身处于限位内。
+    // 3. 当前正朝限位移动，有限减速度下不可避免越界（尽管目标本身在限位内），须触发 PositionLimit 且不覆写参考。
     JointMotionState near_limit;
     near_limit.q[0] = 1.99;
     near_limit.dq[0] = 0.6;
@@ -55,4 +61,5 @@ int main() {
     require(state.q.isApprox(previous.q) && state.dq.isApprox(previous.dq),
             "failed interpolation wrote a new reference");
     std::cout << "Ruckig point-to-point reached target in " << updates << " ticks\n";
+    return 0;
 }

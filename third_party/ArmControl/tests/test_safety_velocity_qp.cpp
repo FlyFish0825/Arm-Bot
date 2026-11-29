@@ -1,3 +1,5 @@
+// 多臂安全速度 QP（DAQP）单元测试：
+// 验证单臂、双臂、三臂与四臂实例，含位置速度硬界、锁定臂、硬/软不等式约束、工作区复用与性能统计。
 #include "arm_ctrl/safety_velocity_qp.hpp"
 #include "test_support.hpp"
 
@@ -8,6 +10,9 @@ using namespace arm_ctrl;
 
 namespace {
 
+// 功能：测试单臂速度 QP（含无附加约束与 1 条附加速度硬约束两种容量实例化）。
+// 输入：dt - 控制周期 [s]；limits - 六轴关节限制。
+// 输出：无（失败时由 require 终止）。
 void checkSingleArm(double dt, const JointLimits& limits) {
     MultiArmVelocityQP<1, 0> qp(dt, {limits});
     MultiArmVelocityQP<1, 0>::Input input{};
@@ -18,6 +23,7 @@ void checkSingleArm(double dt, const JointLimits& limits) {
     require(result.status == VelocityQPStatus::Solved &&
             std::abs(result.dq[0] - 0.8 / 1.0001) < 1e-8,
             "single-arm QP did not solve only the six joint variables");
+    // 接近正位置限位时，单步位置保护应将速度限制到 (2.0 - 1.9995)/0.002 = 0.25 rad/s。
     input.arms[0].q[0] = 1.9995;
     const auto limited = qp.solve(input);
     require(limited.status == VelocityQPStatus::Solved &&
@@ -37,6 +43,9 @@ void checkSingleArm(double dt, const JointLimits& limits) {
             "single-arm QP ignored an additional speed constraint");
 }
 
+// 功能：测试三臂耦合速度 QP（含臂锁定、跨臂耦合约束、容量溢出校验及软/硬冲突判定）。
+// 输入：dt - 控制周期 [s]；limits - 单臂通用关节限制。
+// 输出：无。
 void checkThreeArms(double dt, const JointLimits& limits) {
     MultiArmVelocityQP<3, 2> qp(dt, {limits, limits, limits});
     MultiArmVelocityQP<3, 2>::Input input{};
@@ -67,6 +76,7 @@ void checkThreeArms(double dt, const JointLimits& limits) {
             result.dq.segment<kArmDof>(kArmDof).isApprox(input.arms[1].known_dq, 1e-8),
             "three-arm constraint offsets or locked speed changed");
 
+    // 超过 MaxContacts=2 须返回 InvalidInput；全部锁定导致冲突时软约束报松弛违背、硬约束报不可行。
     ++input.contact_count;
     require(qp.solve(input).status == VelocityQPStatus::InvalidInput,
             "a custom constraint capacity was ignored");
@@ -83,6 +93,9 @@ void checkThreeArms(double dt, const JointLimits& limits) {
             "three-arm QP accepted an impossible hard row");
 }
 
+// 功能：测试四臂速度 QP（24 维变量）确保第 4 条臂偏移和最优解正确。
+// 输入：dt - 控制周期 [s]；limits - 单臂通用关节限制。
+// 输出：无。
 void checkFourArms(double dt, const JointLimits& limits) {
     MultiArmVelocityQP<4, 0> qp(dt, {limits, limits, limits, limits});
     MultiArmVelocityQP<4, 0>::Input input{};
@@ -96,6 +109,9 @@ void checkFourArms(double dt, const JointLimits& limits) {
 
 }  // namespace
 
+// 功能：运行单/三/四臂检查及双臂（SafetyVelocityQP）全功能与 1000 次复用基准测试。
+// 输入：无。
+// 输出：全部断言通过返回 0，失败则终止。
 int main() {
     constexpr double dt = 0.002;
     JointLimits limits;
@@ -105,6 +121,8 @@ int main() {
     checkSingleArm(dt, limits);
     checkThreeArms(dt, limits);
     checkFourArms(dt, limits);
+
+    // 双臂默认别名 SafetyVelocityQP 完整回归测试（含零堆分配检查）。
     SafetyVelocityQP qp(dt, {limits, limits});
     [[maybe_unused]] const NoEigenMalloc guard;
 
@@ -118,6 +136,7 @@ int main() {
     require(std::abs(result.dq[0] - 0.8 / 1.0001) < 1e-8 &&
             std::abs(result.dq[kArmDof] + 0.4 / 1.0001) < 1e-8, "free minimizer disagrees");
 
+    // 加入双臂相对速度硬约束：dq[6] - dq[0] >= 0.5。
     input.contact_count = 1;
     auto& pair = input.contacts[0];
     pair.row[0] = -1.0;
@@ -128,6 +147,7 @@ int main() {
     require(result.status == VelocityQPStatus::Solved, "coupled contact solve failed");
     require(std::abs(pair.row.dot(result.dq) - 0.5) < 1e-7, "contact was not satisfied at optimum");
 
+    // 锁定右臂，验证左臂主动让步满足约束；再同时锁定左臂测试软约束违背量与硬冲突不可行。
     input.arms[1].locked = true;
     input.arms[1].known_dq[0] = 0.18;
     result = qp.solve(input);
@@ -147,6 +167,7 @@ int main() {
     result = qp.solve(input);
     require(result.status == VelocityQPStatus::Infeasible, "hard contradiction did not report infeasible");
 
+    // 解除锁定和接触约束，验证状态不会残留，并检查单步位置保护与已越界状态（q=2.01 > 2.0）不可行。
     input.arms[0].locked = false;
     input.arms[1].locked = false;
     input.contact_count = 0;
@@ -157,6 +178,7 @@ int main() {
     input.arms[0].q[0] = 2.01;
     require(qp.solve(input).status == VelocityQPStatus::Infeasible, "unrecoverable one-step limit accepted");
 
+    // 验证满容量接触池与超容量溢出保护。
     input.arms[0].q.setZero();
     for (auto& contact : input.contacts) {
         contact = pair;
@@ -169,6 +191,7 @@ int main() {
     ++input.contact_count;
     require(qp.solve(input).status == VelocityQPStatus::InvalidInput, "contact overflow was ignored");
 
+    // 连续 1000 次复用同一工作区求解，统计平均单步耗时 [us]。
     input.contact_count = 1;
     constexpr int trials = 1000;
     const auto begin = std::chrono::steady_clock::now();
@@ -179,4 +202,5 @@ int main() {
     }
     const std::chrono::duration<double, std::micro> elapsed = std::chrono::steady_clock::now() - begin;
     std::cout << "DAQP " << trials << " reused 12-axis solves, mean " << elapsed.count()/trials << " us\n";
+    return 0;
 }

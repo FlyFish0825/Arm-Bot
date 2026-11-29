@@ -1,3 +1,4 @@
+// 第 1 层基础类型维度、零初始化及 UR5e 默认物理参数合法性单元测试。
 #include "arm_ctrl/ctrl_types.hpp"
 #include "arm_ctrl/robot_params.hpp"
 #include "test_support.hpp"
@@ -6,12 +7,16 @@
 
 using namespace arm_ctrl;
 
+// 编译期静态维度断言，确保默认六轴矩阵/向量类型尺寸正确。
 static_assert(JointVec::RowsAtCompileTime == kArmDof);
 static_assert(JointMatrix::RowsAtCompileTime == kArmDof && JointMatrix::ColsAtCompileTime == kArmDof);
 static_assert(TwistVec::RowsAtCompileTime == kCartesianDof && WrenchVec::RowsAtCompileTime == kCartesianDof);
 static_assert(ToolJacobian::RowsAtCompileTime == kCartesianDof && ToolJacobian::ColsAtCompileTime == kArmDof);
 static_assert(PointJacobian::RowsAtCompileTime == 3 && PointJacobian::ColsAtCompileTime == kArmDof);
 
+// 功能：校验默认状态零初始化、UR5e 周期/重力/惯量参数与各关节转轴归一化及限位合法性。
+// 输入：无。
+// 输出：全部校验通过返回 0，失败则终止。
 int main() {
     [[maybe_unused]] const NoEigenMalloc guard;
     const ArmState state;
@@ -30,4 +35,5 @@ int main() {
         require(std::abs(params.home_rad[i]) < joint.angle_limit_rad, "home violates joint limit");
     }
     require(params.joints[2].angle_limit_rad == 3.1415, "elbow limit changed");
+    return 0;
 }

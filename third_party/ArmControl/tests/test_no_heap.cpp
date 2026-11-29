@@ -1,3 +1,5 @@
+// 全库组合零堆内存分配回归测试（仅 MinGW x64 下通过链接器 --wrap 钩子运行）：
+// 验证 RBDL + Ruckig + DAQP（含单/双/三臂及 6+7+8 混合 QP）在初始化完成后连续 1000 步不产生任何堆分配。
 #include "arm_ctrl/position_controller.hpp"
 #include "arm_ctrl/robot_model.hpp"
 #include "arm_ctrl/safety_velocity_qp.hpp"
@@ -8,28 +10,33 @@
 
 namespace {
 
-bool counting = false;
-std::size_t allocations = 0;
+bool counting = false;       // 分配计数开关：仅在主控制循环验证期间开启。
+std::size_t allocations = 0; // 统计在开启期间拦截到的 C/C++ 堆分配次数。
 
+// 功能：在计数激活时累加一次堆分配计数。
 void countAllocation() {
     if (counting) {
         ++allocations;
     }
 }
 
+// 多轴混合探测夹具：封装单条 JointCount 轴臂的模型、插补器与目标生成逻辑。
 template <int JointCount>
 struct AxisProbe {
-    arm_ctrl::RobotModelFor<JointCount> model{arm_ctrl::test::serialChain<JointCount>()};
-    arm_ctrl::JointLimitsFor<JointCount> limits = arm_ctrl::test::limitsFor(model);
-    arm_ctrl::PositionControllerFor<JointCount> position{0.002, limits};
-    arm_ctrl::JointMotionStateFor<JointCount> ref{model.home()};
+    arm_ctrl::RobotModelFor<JointCount> model{arm_ctrl::test::serialChain<JointCount>()};  // 运动学模型。
+    arm_ctrl::JointLimitsFor<JointCount> limits = arm_ctrl::test::limitsFor(model);         // 关节限位。
+    arm_ctrl::PositionControllerFor<JointCount> position{0.002, limits};                    // Ruckig 插补器。
+    arm_ctrl::JointMotionStateFor<JointCount> ref{model.home()};                            // 当前参考状态。
 
+    // 功能：重置插补起点并设定末轴 +0.2 rad 目标。
     AxisProbe() {
         auto target = model.home();
         target[JointCount - 1] += 0.2;
         require(position.reset(ref) && position.setTarget(target), "could not initialize multi-axis OTG");
     }
 
+    // 功能：推进一步插补，并用最新构型填充对应的速度 QP 任务结构体。
+    // 输入/输出：task - 写入 q、工具雅可比 J 与期望旋量 desired_twist；返回值 - 插补正常进行或完成返回 true。
     bool step(arm_ctrl::ArmVelocityTaskFor<JointCount>& task) {
         const auto status = position.update(ref);
         const auto kin = model.kinematics(ref.q);
@@ -42,7 +49,7 @@ struct AxisProbe {
 
 }  // namespace
 
-// GNU/MinGW 链接器重定位静态库对 C 分配器及 C++ new 的调用。
+// GNU/MinGW 链接器重定位静态库对 C 分配器（malloc/calloc/realloc）及 C++ new（_Znwy/_Znay）的调用。
 extern "C" {
 void* __real_malloc(std::size_t);
 void* __real_calloc(std::size_t, std::size_t);
@@ -72,6 +79,9 @@ void* __wrap__Znay(std::size_t size) {
 }
 }
 
+// 功能：先自检分配拦截钩子确实生效，再在 1000 个实时控制步内校验全部路径零堆分配。
+// 输入：无。
+// 输出：1000 步全部成功且拦截到 0 次分配时返回 0，否则终止测试。
 int main() {
     using namespace arm_ctrl;
     constexpr double dt = 0.002;
@@ -84,6 +94,7 @@ int main() {
     limits.max_acceleration.setConstant(10.0);
     limits.max_jerk.setConstant(80.0);
 
+    // 1. 在计数开始前完成所有控制器、模型和 QP 工作区构造。
     PositionController trajectory(dt, limits);
     SafetyVelocityQP qp(dt, {limits, limits});
     MultiArmVelocityQP<1, 0> single_qp(dt, {limits});
@@ -98,7 +109,7 @@ int main() {
     target[1] += 0.35;
     require(trajectory.setTarget(target), "allocation test target rejected");
 
-    // 防止分配钩子未被链接时测试误通过。
+    // 2. 防止分配钩子未被正确链接时测试误通过：主动 malloc 一次确认计数加 1。
     void* (*volatile allocator)(std::size_t) = &std::malloc;
     counting = true;
     void* probe = allocator(16);
@@ -106,6 +117,7 @@ int main() {
     std::free(probe);
     require(allocations == 1, "allocation counting hook was not active");
 
+    // 3. 开启计数并连续运行 1000 步三库组合调用，验证运行期零堆内存分配。
     allocations = 0;
     counting = true;
     bool valid = true;
@@ -160,4 +172,5 @@ int main() {
     std::cout << "RBDL + Ruckig + DAQP (including 6 + 7 + 8 joints), 1000 steps: "
               << allocations << " intercepted allocations\n";
     require(allocations == 0, "a tested library path allocated heap memory after initialization");
+    return 0;
 }

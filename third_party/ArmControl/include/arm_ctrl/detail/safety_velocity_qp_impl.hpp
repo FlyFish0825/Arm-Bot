@@ -1,3 +1,4 @@
+// 多臂安全速度 QP 模板实现：完成边界校验、块矩阵组装、空闲约束槽复位及求解结果后验核对。
 #ifndef ARM_CTRL_DETAIL_SAFETY_VELOCITY_QP_IMPL_HPP
 #define ARM_CTRL_DETAIL_SAFETY_VELOCITY_QP_IMPL_HPP
 
@@ -11,6 +12,8 @@
 
 namespace arm_ctrl::detail {
 
+// 功能：校验控制周期与各臂限位，按全软约束容量初始化 DAQP 工作区缓冲区。
+// 输入/输出参数语义见 safety_velocity_qp.hpp 声明。
 template <typename Layout, int MaxContacts>
 VelocityQPForLayout<Layout, MaxContacts>::VelocityQPForLayout(double dt_s, const Limits& limits)
     : dt_(dt_s), limits_(limits) {
@@ -28,11 +31,12 @@ VelocityQPForLayout<Layout, MaxContacts>::VelocityQPForLayout(double dt_s, const
         throw std::invalid_argument("Invalid QP joint limits");
     }
 
+    // 默认将全部边界设为 [-inf, +inf]，确保尚未使用的附加约束槽不会报错。
     lower_.fill(-DaqpWorkspace::infinity());
     upper_.fill(DaqpWorkspace::infinity());
     A_.setZero();
     if constexpr (MaxContacts > 0) {
-        // 空闲槽为无穷边界。先按全部软约束分配工作区。
+        // 空闲槽位使用首列非零（满足 DAQP 满秩/非零行要求）但无穷边界的软约束占位，以便预分配全部松弛变量工作区。
         A_.col(0).setOnes();
         std::fill(sense_.begin() + kVariables, sense_.end(), DaqpWorkspace::softMask());
     }
@@ -40,10 +44,13 @@ VelocityQPForLayout<Layout, MaxContacts>::VelocityQPForLayout(double dt_s, const
                            lower_.data(), upper_.data(), sense_.data()});
 }
 
+// 功能：为第 Arm 条臂生成二次目标分块（J^T J + εI, -J^T * twist）及结合位置限位的速度安全上下界。
+// 输入：input - 本拍任务输入；result - 不可行时记录 Infeasible 状态。
+// 输出：合法且可行返回 true，否则返回 false。
 template <typename Layout, int MaxContacts>
 template <std::size_t Arm>
 bool VelocityQPForLayout<Layout, MaxContacts>::prepareArm(const Input& input, Result& result) {
-    constexpr double regularization = 1e-4;
+    constexpr double regularization = 1e-4;  // 阻尼正则项 ε，防止奇异构型下 Hessian 奇异。
     constexpr int joints = jointCount<Arm>();
     constexpr int offset = jointOffset<Arm>();
     const auto& task = std::get<Arm>(input.arms);
@@ -53,11 +60,13 @@ bool VelocityQPForLayout<Layout, MaxContacts>::prepareArm(const Input& input, Re
         return false;
     }
 
-    // 填入当前臂的 JᵀJ + εI 和 -Jᵀ·twist。
+    // 1. 填入当前臂对应的 Hessian 对角块 JᵀJ + εI 与一次梯度项 -Jᵀ·twist。
     auto H_arm = H_.template block<joints, joints>(offset, offset);
     H_arm.noalias() = task.J.transpose() * task.J;
     H_arm.diagonal().array() += regularization;
     f_.template segment<joints>(offset).noalias() = -task.J.transpose() * task.desired_twist;
+
+    // 2. 将关节位置上下限 [q_min, q_max] 折算为单步速度边界，与 max_velocity 取交集。
     for (int j = 0; j < joints; ++j) {
         const double lo = std::max(-limits.max_velocity[j], (limits.position_min[j] - task.q[j]) / dt_);
         const double hi = std::min(limits.max_velocity[j], (limits.position_max[j] - task.q[j]) / dt_);
@@ -65,23 +74,28 @@ bool VelocityQPForLayout<Layout, MaxContacts>::prepareArm(const Input& input, Re
             result.status = VelocityQPStatus::Infeasible;
             return false;
         }
+        // 锁定臂通过令上下界同时等于 known_dq，保持其在接触/碰撞耦合约束中的真实贡献但不优化。
         lower_[offset + j] = task.locked ? task.known_dq[j] : lo;
         upper_[offset + j] = task.locked ? task.known_dq[j] : hi;
     }
     return true;
 }
 
+// 功能：组装全部机械臂任务、接触/避障不等式约束，调用 DAQP 求解并对解进行独立容差核对。
+// 输入/输出参数说明见 safety_velocity_qp.hpp 声明。
 template <typename Layout, int MaxContacts>
 auto VelocityQPForLayout<Layout, MaxContacts>::solve(const Input& input) -> Result {
-    constexpr double tolerance = 2e-6;
+    constexpr double tolerance = 2e-6;  // 解向量硬/软约束后验校验容差。
     Result result;
+    // 1. 校验附加约束数量并准备各臂目标矩阵与变量边界。
     if (input.contact_count > input.contacts.size() ||
         !prepareArms(input, result, std::make_index_sequence<Layout::kArms>{}) ||
         !H_.allFinite() || !f_.allFinite()) {
         return result;
     }
 
-    double constant_soft_violation = 0.0;
+    // 2. 填充一般线性不等式约束 row · dq >= lower_bound，空闲或零行槽位做专门处理。
+    double constant_soft_violation = 0.0;  // 仅含常数的全零行软约束违背下界。
     if constexpr (MaxContacts > 0) {
         const double infinity = DaqpWorkspace::infinity();
         const int soft_mask = DaqpWorkspace::softMask();
@@ -90,7 +104,7 @@ auto VelocityQPForLayout<Layout, MaxContacts>::solve(const Input& input) -> Resu
             sense_[index] = 0;
             lower_[index] = -infinity;
             A_.row(i).setZero();
-            A_(i, 0) = 1.0;
+            A_(i, 0) = 1.0;  // 占位非零元配合 lower=-inf 使用，避免 DAQP 处理零行出错。
             if (static_cast<std::size_t>(i) >= input.contact_count) {
                 continue;
             }
@@ -99,6 +113,7 @@ auto VelocityQPForLayout<Layout, MaxContacts>::solve(const Input& input) -> Resu
                 std::abs(contact.lower_bound) >= infinity) {
                 return result;
             }
+            // 特殊情况：若约束行全零（0 · dq >= lower_bound），直接判定硬可行性或累加软约束残差。
             if (contact.row.isZero(0.0)) {
                 if (!contact.soft && contact.lower_bound > 0.0) {
                     result.status = VelocityQPStatus::Infeasible;
@@ -115,12 +130,14 @@ auto VelocityQPForLayout<Layout, MaxContacts>::solve(const Input& input) -> Resu
         }
     }
 
+    // 3. 执行 DAQP 求解，若求解器未返回 Solved 则直接透传失败状态。
     JointVecFor<kVariables> candidate = JointVecFor<kVariables>::Zero();
     result.status = workspace_.solve(candidate.data(), result.solver_code);
     if (result.status != VelocityQPStatus::Solved) {
         return result;
     }
 
+    // 4. 独立后验校验：检查有限性、变量上下界及硬/软线性不等式违背量。
     result.status = VelocityQPStatus::SolverFailure;
     if (!candidate.allFinite()) {
         return result;
