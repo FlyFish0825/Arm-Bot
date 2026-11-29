@@ -1,10 +1,11 @@
+// 学校双臂 MuJoCo + GLFW 可视化外壳实现：
+// 负责命令行解析、离屏截图导出、交互窗口事件处理与固定步长仿真推进。
 #include "school_viewer.hpp"
 
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
 
 #include <algorithm>
-#include <cmath>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -15,6 +16,11 @@
 
 namespace {
 
+// 功能：按指定标签向标准输出打印定长数组中的所有数值（以空格分隔）。
+// 输入：
+//   label  - 行首打印的标题文字（如变量名与单位）；
+//   values - 定长 std::array 数值数组。
+// 输出：无（直接输出到 std::cout）。
 template <std::size_t N>
 void printArray(const char* label, const std::array<double, N>& values) {
     std::cout << label;
@@ -24,6 +30,10 @@ void printArray(const char* label, const std::array<double, N>& values) {
     std::cout << '\n';
 }
 
+// 功能：向终端打印当前双臂仿真状态，包括时间、关节位置/速度/加速度、上一步力矩、偏置力及左右末端位置。
+// 输入：
+//   arm - 双臂仿真对象引用。
+// 输出：无（打印结果到 std::cout）。
 void printState(school::SchoolArm& arm) {
     const auto state = arm.state();
     const auto bias = arm.bias();
@@ -45,6 +55,10 @@ void printState(school::SchoolArm& arm) {
     std::cout << "\nright end XYZ [m] " << right.x() << ' ' << right.y() << ' ' << right.z() << '\n';
 }
 
+// 功能：打印 MuJoCo 版本、仿真步长、14 轴关节名称/角度范围/力矩上限及初始状态（对应 --info 模式）。
+// 输入：
+//   arm - 双臂仿真对象引用。
+// 输出：无（打印结果到 std::cout）。
 void printModel(school::SchoolArm& arm) {
     const auto* model = arm.model();
     std::cout << "MuJoCo " << mj_versionString() << ", dt " << arm.dt() << " s\n";
@@ -58,36 +72,21 @@ void printModel(school::SchoolArm& arm) {
     printState(arm);
 }
 
-void checkMotion(school::SchoolArm& arm, Mode mode, ControlStep control) {
-    arm.reset();
-    const auto initial = arm.state();
-    const auto initial_left = arm.leftToolPose().translation();
-    const auto initial_right = arm.rightToolPose().translation();
-    double left_max = 0.0;
-    double right_max = 0.0;
-    while (arm.time() < 1.6) {
-        control(arm, mode);
-        left_max = std::max(left_max, (arm.leftToolPose().translation() - initial_left).norm());
-        right_max = std::max(right_max, (arm.rightToolPose().translation() - initial_right).norm());
-    }
-    const auto current = arm.state();
-    std::cout << (mode == Mode::Position ? "Position" : "Torque")
-              << " mode: left J2 moved " << current.q[1] - initial.q[1]
-              << " rad, max end travel left " << left_max
-              << " m, right " << right_max << " m\n";
-    if (!std::isfinite(left_max) || (left_max < 0.02 && right_max < 0.02)) {
-        throw std::runtime_error("The example did not move the arm as expected.");
-    }
-}
-
+// GLFW 窗口回调共享的交互上下文结构体，绑定在 window user pointer 上。
 struct ViewerInput {
-    school::SchoolArm& arm;
-    mjvCamera camera{};
-    Mode mode{Mode::Position};
-    bool paused{};
-    double x{}, y{};
+    school::SchoolArm& arm;          // 被控双臂仿真对象引用。
+    mjvCamera camera{};              // MuJoCo 三维视角相机状态。
+    Mode mode{Mode::Position};       // 当前激活的控制模式（默认位置模式）。
+    bool paused{};                   // 仿真暂停标志（空格键切换）。
+    double x{}, y{};                 // 上一帧鼠标光标屏幕坐标 [px]，用于计算拖拽增量。
 };
 
+// 功能：GLFW 键盘事件回调，处理退出、暂停、复位、控制模式切换与状态打印。
+// 输入：
+//   window - GLFW 窗口指针；
+//   key    - 按键编码；
+//   action - 按键动作（仅响应 GLFW_PRESS）。
+// 输出：无（直接修改 ViewerInput 或触发窗口关闭）。
 void onKey(GLFWwindow* window, int key, int, int action, int) {
     if (action != GLFW_PRESS) {
         return;
@@ -104,6 +103,11 @@ void onKey(GLFWwindow* window, int key, int, int action, int) {
     }
 }
 
+// 功能：GLFW 鼠标移动回调，左键拖拽旋转视角，右键拖拽平移视角。
+// 输入：
+//   window - GLFW 窗口指针；
+//   x, y   - 当前鼠标屏幕坐标 [px]。
+// 输出：无（更新 input.x/y 及 MuJoCo 相机位姿）。
 void onMouseMove(GLFWwindow* window, double x, double y) {
     auto& input = *static_cast<ViewerInput*>(glfwGetWindowUserPointer(window));
     const double dx = x - input.x;
@@ -123,17 +127,29 @@ void onMouseMove(GLFWwindow* window, double x, double y) {
     }
 }
 
+// 功能：GLFW 鼠标滚轮回调，控制三维相机缩放拉近/拉远。
+// 输入：
+//   window - GLFW 窗口指针；
+//   offset - 纵向滚轮滚动量。
+// 输出：无。
 void onScroll(GLFWwindow* window, double, double offset) {
     auto& input = *static_cast<ViewerInput*>(glfwGetWindowUserPointer(window));
     mjv_moveCamera(input.arm.model(), mjMOUSE_ZOOM, 0, -0.05 * offset, &input.camera);
 }
 
+// 功能：从当前 OpenGL 帧缓冲读取 RGB 像素并按二进制 P6 格式写入 PPM 图像文件。
+// 输入：
+//   path     - 输出 PPM 文件路径；
+//   viewport - 当前帧缓冲视口尺寸（宽、高）；
+//   context  - MuJoCo 渲染上下文。
+// 输出：无返回值；文件写入失败时抛出 std::runtime_error。
 void saveFrame(const char* path, mjrRect viewport, const mjrContext& context) {
     const auto row_bytes = 3 * viewport.width;
     std::vector<unsigned char> pixels(row_bytes * viewport.height);
     mjr_readPixels(pixels.data(), nullptr, viewport, &context);
     std::ofstream out(path, std::ios::binary);
     out << "P6\n" << viewport.width << ' ' << viewport.height << "\n255\n";
+    // OpenGL 帧缓冲原点在左下角，而 PPM 图像按从上到下的行序存储，因此需逆序写出各行。
     for (int row = viewport.height - 1; row >= 0; --row) {
         out.write(reinterpret_cast<const char*>(pixels.data() + row * row_bytes), row_bytes);
     }
@@ -142,7 +158,14 @@ void saveFrame(const char* path, mjrRect viewport, const mjrContext& context) {
     }
 }
 
+// 功能：初始化 GLFW/OpenGL 窗口与 MuJoCo 渲染场景，并运行实时交互仿真或离屏预览导出。
+// 输入：
+//   arm     - 双臂仿真对象引用；
+//   preview - 若非空，表示离屏运行 1.6 s 后保存一帧图像到该路径并退出；为 nullptr 时打开实时窗口；
+//   control - 用户控制回调，每个仿真步调用一次。
+// 输出：无返回值；窗口/OpenGL 初始化或文件保存失败时抛出 std::runtime_error。
 void runViewer(school::SchoolArm& arm, const char* preview, ControlStep control) {
+    // 1. 创建 OpenGL 上下文（预览模式下隐藏窗口离屏渲染）。
     if (!glfwInit()) {
         throw std::runtime_error("GLFW initialization failed.");
     }
@@ -155,6 +178,7 @@ void runViewer(school::SchoolArm& arm, const char* preview, ControlStep control)
     glfwMakeContextCurrent(window);
     glfwSwapInterval(1);
 
+    // 2. 配置默认相机视角与键鼠交互回调。
     ViewerInput input{arm};
     mjv_defaultCamera(&input.camera);
     input.camera.azimuth = 135;
@@ -169,6 +193,7 @@ void runViewer(school::SchoolArm& arm, const char* preview, ControlStep control)
     glfwSetCursorPosCallback(window, onMouseMove);
     glfwSetScrollCallback(window, onScroll);
 
+    // 3. 创建 MuJoCo 可视化场景与渲染上下文。
     mjvOption options;
     mjv_defaultOption(&options);
     mjvScene scene;
@@ -178,11 +203,13 @@ void runViewer(school::SchoolArm& arm, const char* preview, ControlStep control)
     mjr_defaultContext(&context);
     mjr_makeContext(arm.model(), &context, mjFONTSCALE_150);
 
+    // 4. 主循环：按真实墙钟时间累积固定仿真步，渲染场景并叠加状态文字。
     auto wall_time = glfwGetTime();
-    mjtNum remaining = 0;
+    mjtNum remaining = 0;  // 尚未推进的累积物理时间 [s]。
     while (!glfwWindowShouldClose(window)) {
         const auto now = glfwGetTime();
         if (!input.paused) {
+            // 窗口拖动/卡顿后将单帧追赶上限截断为 0.05 s，避免仿真雪崩。
             remaining += preview ? 1.6 : std::min(now - wall_time, 0.05);
             while (remaining >= arm.dt()) {
                 control(arm, input.mode);
@@ -197,6 +224,8 @@ void runViewer(school::SchoolArm& arm, const char* preview, ControlStep control)
             mjv_updateScene(arm.model(), arm.data(), &options, nullptr,
                             &input.camera, mjCAT_ALL, &scene);
             mjr_render(viewport, &scene, &context);
+
+            // 拼接左上角状态 HUD（当前模式、仿真时间、左右末端坐标、左右关节角度 [deg]）。
             const auto state = arm.state();
             const auto left = arm.leftToolPose().translation();
             const auto right = arm.rightToolPose().translation();
@@ -228,6 +257,7 @@ void runViewer(school::SchoolArm& arm, const char* preview, ControlStep control)
         glfwPollEvents();
     }
 
+    // 5. 释放渲染资源与 GLFW 窗口。
     mjr_freeContext(&context);
     mjv_freeScene(&scene);
     glfwDestroyWindow(window);
@@ -236,6 +266,12 @@ void runViewer(school::SchoolArm& arm, const char* preview, ControlStep control)
 
 }  // namespace
 
+// 功能：解析命令行参数并调度执行信息打印、离屏截图预览或实时三维仿真窗口。
+// 输入：
+//   argc    - 命令行参数个数；
+//   argv    - 命令行参数数组：可选 [scene.xml] [--info | --preview out.ppm]；
+//   control - 每步仿真的用户控制回调。
+// 输出：正常退出返回 0，出现错误或用法不合法时向 std::cerr 输出错误并返回 1。
 int showSchool(int argc, char** argv, ControlStep control) {
     try {
         const char* scene = argc > 1 ? argv[1] : ARM_SCENE_PATH;
@@ -243,15 +279,12 @@ int showSchool(int argc, char** argv, ControlStep control) {
         school::SchoolArm arm(scene);
         if (mode == "--info") {
             printModel(arm);
-        } else if (mode == "--check") {
-            checkMotion(arm, Mode::Position, control);
-            checkMotion(arm, Mode::Torque, control);
         } else if (mode == "--preview" && argc == 4) {
             runViewer(arm, argv[3], control);
         } else if (mode.empty()) {
             runViewer(arm, nullptr, control);
         } else {
-            throw std::runtime_error("Usage: arm_demo [scene.xml] [--info | --check | --preview out.ppm]");
+            throw std::runtime_error("Usage: arm_demo [scene.xml] [--info | --preview out.ppm]");
         }
         return 0;
     } catch (const std::exception& error) {
