@@ -1,5 +1,0 @@
-CompileFlags:
-  # 编译参数来自 CMake 生成的 build/compile_commands.json（先构建一次）。
-  CompilationDatabase: build
-  # 使用 w64devkit 的 g++：显式指定目标，并让 clangd 先找到自己的 stddef.h。
-  Add: [--target=x86_64-w64-mingw32, -isystem, 'D:/Clangd/clangd_20.1.8/lib/clang/20/include']
