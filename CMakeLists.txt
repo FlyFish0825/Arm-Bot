@@ -109,3 +109,36 @@ set_target_properties(arm_demo PROPERTIES
 )
 configure_file("${MUJOCO_ROOT}/bin/mujoco.dll" mujoco.dll COPYONLY)
 configure_file("${GLFW_BIN}/glfw3.dll" glfw3.dll COPYONLY)
+
+# 自碰撞胶囊监控原型：机身+双臂的胶囊包络拟合、逐拍距离统计与 MuJoCo 叠加显示。
+add_executable(collision_demo)
+target_sources(collision_demo PRIVATE
+    src/collision/collision_demo.cpp
+    src/collision/self_collision.cpp
+    src/support/school_viewer.cpp
+)
+target_compile_features(collision_demo PRIVATE c_std_11 cxx_std_17)
+target_compile_definitions(collision_demo PRIVATE
+    ARM_SCENE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/models/school/scene.xml"
+    ARM_URDF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/models/school/school.urdf"
+)
+target_include_directories(collision_demo PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_include_directories(collision_demo SYSTEM PRIVATE
+    "${MUJOCO_ROOT}/include"
+    "${GLFW_ROOT}/include"
+)
+target_link_libraries(collision_demo PRIVATE
+    "${MUJOCO_LINK}"
+    "${GLFW_LINK}"
+    Eigen3::Eigen
+    arm_ctrl::core
+    arm_urdf
+)
+if(MSVC)
+    target_compile_options(collision_demo PRIVATE /W4)
+else()
+    target_compile_options(collision_demo PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+set_target_properties(collision_demo PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "$<1:${CMAKE_CURRENT_BINARY_DIR}>"
+)
