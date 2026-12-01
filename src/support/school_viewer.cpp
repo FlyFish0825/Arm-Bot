@@ -49,8 +49,8 @@ void printState(school::SchoolArm& arm) {
     for (int i = 0; i < school::kDof; ++i) {
         std::cout << ' ' << bias[i];
     }
-    const auto left = arm.leftToolPose().translation();
-    const auto right = arm.rightToolPose().translation();
+    const Eigen::Vector3d left = arm.leftToolPose().translation();
+    const Eigen::Vector3d right = arm.rightToolPose().translation();
     std::cout << "\nleft  end XYZ [m] " << left.x() << ' ' << left.y() << ' ' << left.z();
     std::cout << "\nright end XYZ [m] " << right.x() << ' ' << right.y() << ' ' << right.z() << '\n';
 }
@@ -162,9 +162,10 @@ void saveFrame(const char* path, mjrRect viewport, const mjrContext& context) {
 // 输入：
 //   arm     - 双臂仿真对象引用；
 //   preview - 若非空，表示离屏运行 1.6 s 后保存一帧图像到该路径并退出；为 nullptr 时打开实时窗口；
-//   control - 用户控制回调，每个仿真步调用一次。
+//   control - 用户控制回调，每个仿真步调用一次；
+//   overlay - 可选的渲染叠加回调（空则不追加显示内容）。
 // 输出：无返回值；窗口/OpenGL 初始化或文件保存失败时抛出 std::runtime_error。
-void runViewer(school::SchoolArm& arm, const char* preview, ControlStep control) {
+void runViewer(school::SchoolArm& arm, const char* preview, ControlStep control, SceneOverlay overlay) {
     // 1. 创建 OpenGL 上下文（预览模式下隐藏窗口离屏渲染）。
     if (!glfwInit()) {
         throw std::runtime_error("GLFW initialization failed.");
@@ -223,12 +224,17 @@ void runViewer(school::SchoolArm& arm, const char* preview, ControlStep control)
         if (viewport.width > 0 && viewport.height > 0) {
             mjv_updateScene(arm.model(), arm.data(), &options, nullptr,
                             &input.camera, mjCAT_ALL, &scene);
+            // 先执行叠加回调（可向场景追加仅用于显示的几何体），再渲染并拼接 HUD 文本。
+            std::string overlay_hud;
+            if (overlay) {
+                overlay(arm, scene, overlay_hud);
+            }
             mjr_render(viewport, &scene, &context);
 
             // 拼接左上角状态 HUD（当前模式、仿真时间、左右末端坐标、左右关节角度 [deg]）。
             const auto state = arm.state();
-            const auto left = arm.leftToolPose().translation();
-            const auto right = arm.rightToolPose().translation();
+            const Eigen::Vector3d left = arm.leftToolPose().translation();
+            const Eigen::Vector3d right = arm.rightToolPose().translation();
             std::ostringstream status;
             status << std::fixed << std::setprecision(2)
                    << (input.mode == Mode::Position ? "Joint position (PD)" : "Joint torque")
@@ -242,6 +248,9 @@ void runViewer(school::SchoolArm& arm, const char* preview, ControlStep control)
             status << "\nR q [deg] ";
             for (int i = 7; i < school::kDof; ++i) {
                 status << std::setprecision(0) << state.q[i] * 180 / mjPI << ' ';
+            }
+            if (!overlay_hud.empty()) {
+                status << '\n' << overlay_hud;
             }
             mjr_overlay(mjFONT_NORMAL, mjGRID_TOPLEFT, viewport, status.str().c_str(),
                         nullptr, &context);
@@ -270,9 +279,10 @@ void runViewer(school::SchoolArm& arm, const char* preview, ControlStep control)
 // 输入：
 //   argc    - 命令行参数个数；
 //   argv    - 命令行参数数组：可选 [scene.xml] [--info | --preview out.ppm]；
-//   control - 每步仿真的用户控制回调。
+//   control - 每步仿真的用户控制回调；
+//   overlay - 可选的渲染叠加回调。
 // 输出：正常退出返回 0，出现错误或用法不合法时向 std::cerr 输出错误并返回 1。
-int showSchool(int argc, char** argv, ControlStep control) {
+int showSchool(int argc, char** argv, ControlStep control, SceneOverlay overlay) {
     try {
         const char* scene = argc > 1 ? argv[1] : ARM_SCENE_PATH;
         const std::string mode = argc > 2 ? argv[2] : "";
@@ -280,9 +290,9 @@ int showSchool(int argc, char** argv, ControlStep control) {
         if (mode == "--info") {
             printModel(arm);
         } else if (mode == "--preview" && argc == 4) {
-            runViewer(arm, argv[3], control);
+            runViewer(arm, argv[3], control, overlay);
         } else if (mode.empty()) {
-            runViewer(arm, nullptr, control);
+            runViewer(arm, nullptr, control, overlay);
         } else {
             throw std::runtime_error("Usage: arm_demo [scene.xml] [--info | --preview out.ppm]");
         }
