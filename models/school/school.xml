@@ -92,9 +92,7 @@
                             <geom type="mesh" mesh="hand_tool_robotiq_85_right_inner_knuckle"/>
                           </frame>
                         </frame>
-                        <frame pos="0.21164 0 0">
-                          <geom size="0.0225 0.0225 0.0225" type="box"/>
-                        </frame>
+                        <frame pos="0.21164 0 0"/>
                         <frame pos="0.10586 0 0.09515" quat="0.976296 0 0.216438 0">
                           <geom size="0.0125 0.0125 0.0125" pos="-0.01 0.035 0" type="box"/>
                         </frame>

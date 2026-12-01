@@ -539,19 +539,6 @@
     <parent link="left_arm_end_link" />
     <child link="left_eef" />
   </joint>
-  <link name="left_eef_request_collision_box">
-    <collision>
-      <origin rpy="0 0 0" xyz="0 0 0" />
-      <geometry>
-        <box size="0.045 0.045 0.045" />
-      </geometry>
-    </collision>
-  </link>
-  <joint name="left_eef_request_collision_box_joint" type="fixed">
-    <origin rpy="0 0 0" xyz="0 0 0" />
-    <parent link="left_eef" />
-    <child link="left_eef_request_collision_box" />
-  </joint>
   <link name="right_eef" />
   <joint name="right_eef_joint" type="fixed">
     <origin rpy="0 0 0" xyz="0.264 0 -0.0456" />
