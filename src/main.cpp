@@ -1,5 +1,7 @@
 // 主控仿真演示程序：加载学校双臂 URDF 与 MuJoCo 场景，
 // 控制左臂末端在 YZ 平面沿圆周轨迹运动（支持局部微分位置控制与带限时 IK 力矩控制），右臂保持 home。
+// 同时每拍更新胶囊自碰撞监控，并在视图中叠加胶囊包络与最近距离（仅监控显示，不参与物理与控制）。
+#include "collision/school_collision.hpp"
 #include "support/school_viewer.hpp"
 #include "school_arm.hpp"
 #include "urdf_arm.hpp"
@@ -160,11 +162,21 @@ void stepTorqueControl(school::SchoolArm& arm, const arm_ctrl::Pose& target, Lef
     arm.stepTorque(tau);
 }
 
+// 自碰撞胶囊监控器：与主程序同步运行的监控实例（仅显示与统计，不参与控制）。
+school_collision::Monitor g_monitor;
+
+// 功能：渲染叠加回调：绘制胶囊包络与自碰撞状态文本（由 school_collision 模块提供）。
+// 输入：arm（未使用）、scene - 当前渲染场景、hud - 追加到左上角状态栏的文本。
+// 输出：无。
+void overlayCapsules(const school::SchoolArm&, mjvScene& scene, std::string& hud) {
+    g_monitor.overlay(scene, hud);
+}
+
 // 功能：Viewer 每个仿真步调用一次的控制回调函数；前 7 轴控制左臂画圆，后 7 轴保持 home 目标。
 // 输入：
 //   arm  - 双臂 MuJoCo 仿真封装；
 //   mode - 当前在界面中选择的控制模式（Position 或 Torque）。
-// 输出：无返回值（推进仿真一步）。
+// 输出：无返回值（推进仿真一步并更新一次自碰撞监控）。
 void control(school::SchoolArm& arm, Mode mode) {
     const auto& home = leftModel().home();
     static ControlState state{home, home};
@@ -178,11 +190,13 @@ void control(school::SchoolArm& arm, Mode mode) {
     const auto reference = circleReference(time);
     if (mode == Mode::Position) {
         stepPositionControl(arm, reference, state);
-        return;
+    } else {
+        state.position_active = false;
+        stepTorqueControl(arm, reference.pose, state.last_torque_ik_solution);
     }
 
-    state.position_active = false;
-    stepTorqueControl(arm, reference.pose, state.last_torque_ik_solution);
+    // 每拍同步更新胶囊自碰撞监控：首次调用时从模型构建包络，之后只做距离计算。
+    g_monitor.update(arm);
 }
 
 }  // namespace
@@ -191,5 +205,5 @@ void control(school::SchoolArm& arm, Mode mode) {
 // 输入：argc/argv - 命令行参数（可选指定 scene.xml 路径及 --info / --preview out.ppm）。
 // 输出：进程退出码（0 为正常退出，1 为异常失败）。
 int main(int argc, char** argv) {
-    return showSchool(argc, argv, control);
+    return showSchool(argc, argv, control, overlayCapsules);
 }

@@ -75,6 +75,8 @@ add_executable(arm_demo)
 target_sources(arm_demo PRIVATE
     src/main.cpp
     src/support/school_viewer.cpp
+    src/collision/school_collision.cpp
+    src/collision/self_collision.cpp
 )
 
 target_compile_features(arm_demo PRIVATE c_std_11 cxx_std_17)
@@ -114,6 +116,7 @@ configure_file("${GLFW_BIN}/glfw3.dll" glfw3.dll COPYONLY)
 add_executable(collision_demo)
 target_sources(collision_demo PRIVATE
     src/collision/collision_demo.cpp
+    src/collision/school_collision.cpp
     src/collision/self_collision.cpp
     src/support/school_viewer.cpp
 )
@@ -140,5 +143,34 @@ else()
     target_compile_options(collision_demo PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 set_target_properties(collision_demo PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "$<1:${CMAKE_CURRENT_BINARY_DIR}>"
+)
+
+# 自碰撞监控验证程序：合成胶囊数学自检、脚本位姿逼近、阈值预警与单拍耗时统计。
+add_executable(self_collision_test)
+target_sources(self_collision_test PRIVATE
+    tests/self_collision_test.cpp
+    src/collision/school_collision.cpp
+    src/collision/self_collision.cpp
+)
+target_compile_features(self_collision_test PRIVATE c_std_11 cxx_std_17)
+target_compile_definitions(self_collision_test PRIVATE
+    ARM_SCENE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/models/school/scene.xml"
+    ARM_URDF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/models/school/school.urdf"
+)
+target_include_directories(self_collision_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_include_directories(self_collision_test SYSTEM PRIVATE "${MUJOCO_ROOT}/include")
+target_link_libraries(self_collision_test PRIVATE
+    "${MUJOCO_LINK}"
+    Eigen3::Eigen
+    arm_ctrl::core
+    arm_urdf
+)
+if(MSVC)
+    target_compile_options(self_collision_test PRIVATE /W4)
+else()
+    target_compile_options(self_collision_test PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+set_target_properties(self_collision_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "$<1:${CMAKE_CURRENT_BINARY_DIR}>"
 )
