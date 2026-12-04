@@ -5,9 +5,9 @@
 // 坐标系与单位：世界系（= base_link 系）；长度 [m]、角度 [rad]、耗时 [us]。
 // 说明：胶囊几何仅用于显示与监控，不参与 MuJoCo 物理碰撞；演示轨迹沿用主程序的位置/力矩圆周控制。
 #include "collision/school_collision.hpp"
+#include "generated/left_arm_model.hpp"
 #include "support/school_viewer.hpp"
 #include "school_arm.hpp"
-#include "urdf_arm.hpp"
 
 #include <arm_ctrl/inverse_kinematics.hpp>
 
@@ -35,16 +35,14 @@ struct ControlState {
     bool position_active = false;        // 位置模式激活标志。
 };
 
-// 功能：懒加载左臂 URDF 运动学参数（线程局部静态单例）。
-const arm_urdf::KinematicsParams<7>& leftKinematics() {
-    static const auto kinematics =
-        arm_urdf::loadUrdfKinematics<7>(ARM_URDF_PATH, "base_link", "left_eef");
-    return kinematics;
+// 功能：返回编译进程序的左臂模型数据。
+const arm_ctrl::RobotModelData<7>& leftModelData() {
+    return school_model::left_arm();
 }
 
 // 功能：懒加载左臂 7 轴 ArmControl 运动学模型单例。
 const arm_ctrl::RobotModelFor<7>& leftModel() {
-    static const arm_ctrl::RobotModelFor<7> model(leftKinematics().params);
+    static const arm_ctrl::RobotModelFor<7> model(leftModelData().params);
     return model;
 }
 
@@ -90,9 +88,9 @@ LeftJoints localPositionStep(const CartesianReference& reference, const LeftJoin
     const double scale = peak_speed > max_reference_speed ? max_reference_speed / peak_speed : 1.0;
     const double max_step = max_reference_speed * dt;
     LeftJoints next = q_ref + (scale * dt) * dq;
-    const auto& joints = leftKinematics().joints;
+    const auto& data = leftModelData();
     for (int j = 0; j < next.size(); ++j) {
-        const double bounded = std::clamp(next[j], joints[j].lower_rad, joints[j].upper_rad);
+        const double bounded = std::clamp(next[j], data.lower_rad[j], data.upper_rad[j]);
         next[j] = std::clamp(bounded, q_ref[j] - max_step, q_ref[j] + max_step);
     }
     return next;

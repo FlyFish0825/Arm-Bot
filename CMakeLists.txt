@@ -1,4 +1,4 @@
-# 构建独立的 URDF 导入库和正运动学示例，并按选项构建 MuJoCo 仿真程序。
+# 构建 ArmControl 算法库、可选 URDF 组件与验证程序，并按选项构建 MuJoCo 仿真程序。
 cmake_minimum_required(VERSION 3.20)
 project(Arm_Robot LANGUAGES C CXX)
 
@@ -23,30 +23,52 @@ set(CUSTOM_RBDL_PATH "${ARM_ENV_ROOT}/prefixes/rbdl" CACHE PATH
     "RBDL install root")
 
 find_package(Eigen3 CONFIG REQUIRED)
-find_package(tinyxml2 CONFIG REQUIRED)
 
 # 内置 ArmControl 直接从源码构建：头文件位于工程内，clangd 可正常解析和跳转。
+# URDF 导入是可选的 arm_ctrl::urdf 组件，只在本工程开发/仿真时需要。
+set(ARM_CTRL_BUILD_URDF ON CACHE BOOL "Build the optional URDF importer" FORCE)
 add_subdirectory(third_party/ArmControl)
-
-# 导入库公开 ArmControl 参数类型，在实现内部用 TinyXML2 解析 URDF。
-add_library(arm_urdf STATIC src/urdf_arm.cpp)
-target_compile_features(arm_urdf PUBLIC cxx_std_17)
-target_include_directories(arm_urdf PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_link_libraries(arm_urdf PUBLIC arm_ctrl::core PRIVATE tinyxml2::tinyxml2)
 
 # 独立的 URDF 正运动学验证/测试程序位于 tests/ 目录。
 add_executable(school_urdf_fk tests/school_urdf_fk.cpp)
 target_compile_definitions(school_urdf_fk PRIVATE
     ARM_URDF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/models/school/school.urdf"
 )
-target_link_libraries(school_urdf_fk PRIVATE arm_urdf)
+target_link_libraries(school_urdf_fk PRIVATE arm_ctrl::urdf)
 
 # URDF 惯性导入与平行轴合并单元测试。
 add_executable(urdf_inertia_test tests/urdf_inertia_test.cpp)
 target_compile_definitions(urdf_inertia_test PRIVATE
     ARM_URDF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/models/school/school.urdf"
 )
-target_link_libraries(urdf_inertia_test PRIVATE arm_urdf)
+target_link_libraries(urdf_inertia_test PRIVATE arm_ctrl::urdf)
+
+# 生成头文件验证：只链接 arm_ctrl::core，不依赖 TinyXML2 或 URDF 文件。
+add_executable(generated_model_test tests/generated_model_test.cpp)
+target_compile_features(generated_model_test PRIVATE cxx_std_17)
+target_include_directories(generated_model_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/models/school"
+)
+target_link_libraries(generated_model_test PRIVATE arm_ctrl::core)
+
+# URDF 变更后手动执行一次，重新生成学校双臂模型头文件。
+if(TARGET urdf_to_header)
+    add_custom_target(regenerate_school_models
+        COMMAND urdf_to_header
+                --urdf "${CMAKE_CURRENT_SOURCE_DIR}/models/school/school.urdf"
+                --base base_link --tip left_eef --dof 7
+                --out "${CMAKE_CURRENT_SOURCE_DIR}/models/school/generated/left_arm_model.hpp"
+                --namespace school_model --symbol left_arm
+        COMMAND urdf_to_header
+                --urdf "${CMAKE_CURRENT_SOURCE_DIR}/models/school/school.urdf"
+                --base base_link --tip right_eef --dof 7
+                --out "${CMAKE_CURRENT_SOURCE_DIR}/models/school/generated/right_arm_model.hpp"
+                --namespace school_model --symbol right_arm
+        DEPENDS urdf_to_header
+        COMMENT "Regenerating school arm model headers"
+        VERBATIM
+    )
+endif()
 
 # 仿真 SDK 只在启用仿真目标时查找和复制。
 if(NOT ARM_BUILD_SIMULATION)
@@ -82,11 +104,13 @@ target_sources(arm_demo PRIVATE
 target_compile_features(arm_demo PRIVATE c_std_11 cxx_std_17)
 target_compile_definitions(arm_demo PRIVATE
     ARM_SCENE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/models/school/scene.xml"
-    ARM_URDF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/models/school/school.urdf"
 )
 
-# 项目内部头文件从 src 查找。外部 SDK 的头文件按系统头处理。
-target_include_directories(arm_demo PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+# 项目内部头文件从 src 查找；生成的模型头文件从 models/school 查找。
+target_include_directories(arm_demo PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/models/school"
+)
 target_include_directories(arm_demo SYSTEM PRIVATE
     "${MUJOCO_ROOT}/include"
     "${GLFW_ROOT}/include"
@@ -96,7 +120,6 @@ target_link_libraries(arm_demo PRIVATE
     "${GLFW_LINK}"
     Eigen3::Eigen
     arm_ctrl::core
-    arm_urdf
 )
 
 if(MSVC)
@@ -123,9 +146,11 @@ target_sources(collision_demo PRIVATE
 target_compile_features(collision_demo PRIVATE c_std_11 cxx_std_17)
 target_compile_definitions(collision_demo PRIVATE
     ARM_SCENE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/models/school/scene.xml"
-    ARM_URDF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/models/school/school.urdf"
 )
-target_include_directories(collision_demo PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_include_directories(collision_demo PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/models/school"
+)
 target_include_directories(collision_demo SYSTEM PRIVATE
     "${MUJOCO_ROOT}/include"
     "${GLFW_ROOT}/include"
@@ -135,7 +160,6 @@ target_link_libraries(collision_demo PRIVATE
     "${GLFW_LINK}"
     Eigen3::Eigen
     arm_ctrl::core
-    arm_urdf
 )
 if(MSVC)
     target_compile_options(collision_demo PRIVATE /W4)
@@ -164,7 +188,7 @@ target_link_libraries(self_collision_test PRIVATE
     "${MUJOCO_LINK}"
     Eigen3::Eigen
     arm_ctrl::core
-    arm_urdf
+    arm_ctrl::urdf
 )
 if(MSVC)
     target_compile_options(self_collision_test PRIVATE /W4)

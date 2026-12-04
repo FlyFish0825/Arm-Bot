@@ -1,5 +1,5 @@
 // 独立测试程序：验证 URDF 刚体惯性解析、固定子树平行轴合并、主轴特征分解及 ArmControl 动力学一致性。
-#include "urdf_arm.hpp"
+#include <arm_ctrl/urdf_model.hpp>
 
 #include <arm_ctrl/robot_model.hpp>
 
@@ -138,7 +138,7 @@ void testInertiaMergeAndDynamics() {
 </robot>)";
 
     TempUrdfFile file("arm_robot_urdf_inertia_test.urdf", urdf);
-    const auto imported = arm_urdf::loadUrdfKinematics<2>(file.path, "base_link", "tool_link");
+    const auto imported = arm_ctrl::urdf::importUrdfModel<2>(file.path, "base_link", "tool_link");
 
     // 1. 核对 link1 + sensor_link 合并质量、质心与平行轴惯性张量：
     //    link1(m=2, c=(0.1,0,0), I_link=diag(0.02, 0.01, 0.03) [因绕Z转90°将ixx与iyy互换])
@@ -192,7 +192,7 @@ void testInertiaMergeAndDynamics() {
 // 输入：无。
 // 输出：无。
 void testKinematicOnlySchoolUrdf() {
-    const auto school = arm_urdf::loadUrdfKinematics<7>(ARM_URDF_PATH, "base_link", "left_eef");
+    const auto school = arm_ctrl::urdf::importUrdfModel<7>(ARM_URDF_PATH, "base_link", "left_eef");
     for (const auto& j : school.params.joints) {
         require(j.link.mass_kg == 0.0, "school URDF without <inertial> should have zero mass");
     }
@@ -224,7 +224,7 @@ void testInvalidInertialRejected() {
     TempUrdfFile file("arm_robot_bad_inertia.urdf", bad_inertia);
     bool threw = false;
     try {
-        (void)arm_urdf::loadUrdfKinematics<1>(file.path, "base_link", "link1");
+        (void)arm_ctrl::urdf::importUrdfModel<1>(file.path, "base_link", "link1");
     } catch (const std::runtime_error&) {
         threw = true;
     }

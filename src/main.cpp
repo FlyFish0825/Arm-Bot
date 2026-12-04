@@ -1,10 +1,10 @@
-// 主控仿真演示程序：加载学校双臂 URDF 与 MuJoCo 场景，
+// 主控仿真演示程序：使用编译进程序的学校左臂模型数据与 MuJoCo 场景，
 // 控制左臂末端在 YZ 平面沿圆周轨迹运动（支持局部微分位置控制与带限时 IK 力矩控制），右臂保持 home。
 // 同时每拍更新胶囊自碰撞监控，并在视图中叠加胶囊包络与最近距离（仅监控显示，不参与物理与控制）。
 #include "collision/school_collision.hpp"
+#include "generated/left_arm_model.hpp"
 #include "support/school_viewer.hpp"
 #include "school_arm.hpp"
-#include "urdf_arm.hpp"
 
 #include <arm_ctrl/inverse_kinematics.hpp>
 
@@ -29,20 +29,18 @@ struct ControlState {
     bool position_active = false;        // 位置模式激活标志；刚切入位置模式或重置时需从实测角重新初始化。
 };
 
-// 功能：懒加载并返回左臂 URDF 运动学参数与原始关节信息（线程局部静态单例）。
-// 输入：无（使用编译期宏 ARM_URDF_PATH 指定的 URDF 文件，链路为 base_link -> left_eef）。
-// 输出：左臂 7 轴运动学参数及 URDF 原始关节名、非对称角度上下限的只读引用。
-const arm_urdf::KinematicsParams<7>& leftKinematics() {
-    static const auto kinematics =
-        arm_urdf::loadUrdfKinematics<7>(ARM_URDF_PATH, "base_link", "left_eef");
-    return kinematics;
+// 功能：返回编译进程序的左臂模型数据。
+// 输入：无（数据来自 generated/left_arm_model.hpp，由 urdf_to_header 生成）。
+// 输出：左臂 7 轴参数及原始关节名、非对称角度上下限的只读引用。
+const arm_ctrl::RobotModelData<7>& leftModelData() {
+    return school_model::left_arm();
 }
 
 // 功能：懒加载并返回左臂 7 轴 ArmControl 运动学模型单例。
-// 输入：无（依赖 leftKinematics() 提供的参数）。
+// 输入：无（依赖 leftModelData() 提供的参数）。
 // 输出：构造完成的 RobotModelFor<7> 只读引用，用于正运动学、雅可比矩阵与逆运动学计算。
 const arm_ctrl::RobotModelFor<7>& leftModel() {
-    static const arm_ctrl::RobotModelFor<7> model(leftKinematics().params);
+    static const arm_ctrl::RobotModelFor<7> model(leftModelData().params);
     return model;
 }
 
@@ -100,10 +98,9 @@ LeftJoints localPositionStep(const CartesianReference& reference, const LeftJoin
     const double scale = peak_speed > max_reference_speed ? max_reference_speed / peak_speed : 1.0;
     const double max_step = max_reference_speed * dt;
     LeftJoints next = q_ref + (scale * dt) * dq;
-    const auto& joints = leftKinematics().joints;
+    const auto& data = leftModelData();
     for (int j = 0; j < next.size(); ++j) {
-        const auto& joint = joints[j];
-        const double bounded = std::clamp(next[j], joint.lower_rad, joint.upper_rad);
+        const double bounded = std::clamp(next[j], data.lower_rad[j], data.upper_rad[j]);
         next[j] = std::clamp(bounded, q_ref[j] - max_step, q_ref[j] + max_step);
     }
     return next;

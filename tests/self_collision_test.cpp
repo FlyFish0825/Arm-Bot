@@ -4,9 +4,9 @@
 // 判定：数学自检通过、逼近过程出现警告/停机阈值穿越、单拍平均耗时低于 2 ms（500 Hz 周期）时返回 0。
 #include "collision/school_collision.hpp"
 #include "school_arm.hpp"
-#include "urdf_arm.hpp"
 
 #include <arm_ctrl/inverse_kinematics.hpp>
+#include <arm_ctrl/urdf_model.hpp>
 
 #include <Eigen/Core>
 #include <Eigen/Geometry>
@@ -145,7 +145,7 @@ int main(int /*argc*/, char** /*argv*/) {
     }
 
     const auto urdf_params =
-        arm_urdf::loadUrdfKinematics<7>(ARM_URDF_PATH, "base_link", "left_eef");
+        arm_ctrl::urdf::importUrdfModel<7>(ARM_URDF_PATH, "base_link", "left_eef");
     arm_ctrl::RobotModelFor<7> left_model(urdf_params.params);
     const arm_ctrl::Pose home_pose = left_model.kinematics(left_model.home()).T_world_tool;
 

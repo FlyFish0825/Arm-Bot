@@ -1,8 +1,7 @@
 // 独立测试程序：从 URDF 创建左右臂 ArmControl 实例并运行正运动学，可用于核对关节顺序和末端坐标系。
 // 两臂共用指定的底座参考，输出角度用弧度，位置用米，四元数按 WXYZ 排列。
-#include "urdf_arm.hpp"
-
 #include <arm_ctrl/robot_model.hpp>
+#include <arm_ctrl/urdf_model.hpp>
 
 #include <exception>
 #include <iomanip>
@@ -23,8 +22,9 @@ constexpr int kRightJoints = 7;
 template <int JointCount>
 void printForwardKinematics(const std::filesystem::path& file, std::string_view base_link,
                             std::string_view tip_link) {
-    // 1. 解析 URDF 指定串联链并生成定长运动学参数。
-    const auto imported = arm_urdf::loadUrdfKinematics<JointCount>(file, base_link, tip_link);
+    // 1. 解析 URDF 指定串联链并生成定长模型参数。
+    const auto imported =
+        arm_ctrl::urdf::importUrdfModel<JointCount>(file, base_link, tip_link);
     // 2. 构造 ArmControl 运动学模型并计算 home 姿态下的末端位姿。
     const arm_ctrl::RobotModelFor<JointCount> model(imported.params);
     const auto pose = model.kinematics(model.home()).T_world_tool;
@@ -32,8 +32,8 @@ void printForwardKinematics(const std::filesystem::path& file, std::string_view 
 
     // 3. 打印按底座到末端排序的关节名及正运动学结果。
     std::cout << base_link << " -> " << tip_link << "\n  Joint order:";
-    for (const auto& joint : imported.joints) {
-        std::cout << ' ' << joint.name;
+    for (const auto& name : imported.joint_names) {
+        std::cout << ' ' << name;
     }
     std::cout << "\n  q [rad]        " << model.home().transpose()
               << "\n  Position [m]   " << pose.translation().transpose()
