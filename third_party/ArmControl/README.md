@@ -9,6 +9,7 @@ ArmControl 是独立构建的 C++17 机械臂算法库。库提供单臂模型�
 | [PositionController](include/arm_ctrl/position_controller.hpp) | 使用 Ruckig 生成受速度、加速度和 jerk 限制的关节参考 |
 | [MultiArmVelocityQP](include/arm_ctrl/safety_velocity_qp.hpp) | 使用 DAQP 求解单臂或多臂的关节速度，接收调用方生成的约束 |
 | [joint_demo](include/arm_ctrl/joint_demo.hpp) | J2 正弦参考与关节 PD 加重力补偿的演示辅助函数 |
+| [urdf_model](include/arm_ctrl/urdf_model.hpp)（可选） | 解析 URDF 串联链为 `RobotModelData<N>`，并可导出只依赖 core 头文件的 C++ 模型头文件 |
 
 当前模型支持固定底座的转轴串联臂，关节数由调用方的模板参数提供。UR5e 是六轴默认预设。七轴、八轴等其他构型用 `ArmParamsFor<N>` 提供各轴的零位变换、转轴、惯性和限位，再构造 `RobotModelFor<N>`。
 
@@ -26,7 +27,40 @@ cmake --build third_party/ArmControl/build-library-tests
 ctest --test-dir third_party/ArmControl/build-library-tests --output-on-failure
 ```
 
-测试覆盖模型有限差分、重力与动力学、IK、Ruckig 插补，以及不同臂数下的 DAQP 约束和工作区复用。Windows MinGW x64 还会运行三库组合调用的堆分配计数测试。
+测试覆盖模型有限差分、重力与动力学、IK、Ruckig 插补，以及不同臂数下的 DAQP 约束和工作区复用。Windows MinGW x64 还会运行三库组合调用的堆分配计数测试。启用 `-DARM_CTRL_BUILD_URDF=ON -Dtinyxml2_DIR=...` 后另有 URDF 导入/导出测试。
+
+## URDF 导入与模型导出（可选）
+
+URDF 导入是独立组件，默认关闭；core 本身不依赖 TinyXML2。
+
+```cmake
+# 源码接入时显式打开
+set(ARM_CTRL_BUILD_URDF ON)
+add_subdirectory("third_party/ArmControl" ...)
+target_link_libraries(my_app PRIVATE arm_ctrl::core)   # core-only 不需要 urdf
+# 需要解析 URDF 时：
+target_link_libraries(my_app PRIVATE arm_ctrl::urdf)
+```
+
+```cpp
+#include <arm_ctrl/urdf_model.hpp>
+const auto data = arm_ctrl::urdf::importUrdfModel<7>(path, "base_link", "left_eef");
+const arm_ctrl::RobotModelFor<7> model(data.params);
+```
+
+`urdf_to_header` 可把模型导出为只依赖 `arm_ctrl/model_data.hpp` 的头文件，适合编译进下位机：
+
+```bash
+urdf_to_header --urdf robot.urdf --base base_link --tip tool0 --dof 6 \
+               --out generated/robot_model.hpp --namespace robot_model --symbol robot
+```
+
+生成文件在运行时不需要 URDF/TinyXML2，只链接 `arm_ctrl::core` 即可构造 `RobotModelFor<N>`。安装后的包支持 CMake 组件：
+
+```cmake
+find_package(ArmControl 0.1 CONFIG REQUIRED COMPONENTS core urdf)
+target_link_libraries(my_app PRIVATE arm_ctrl::urdf)
+```
 
 ## 在其他项目中使用
 
@@ -46,8 +80,10 @@ cmake --install third_party/ArmControl/build-library-release --prefix C:\coding\
 ```
 
 ```cmake
-find_package(ArmControl 0.1 CONFIG REQUIRED)
+find_package(ArmControl 0.1 CONFIG REQUIRED COMPONENTS core)
 target_link_libraries(my_app PRIVATE arm_ctrl::core)
 ```
+
+需要 URDF 组件时改为 `COMPONENTS core urdf` 并链接 `arm_ctrl::urdf`；`CMAKE_PREFIX_PATH` 中还需能找到 TinyXML2。
 
 配置调用项目时，给 `CMAKE_PREFIX_PATH` 加入 ArmControl 和各计算依赖的安装前缀，或分别设置包目录。RBDL 使用上面的本机安装形式时，可同时设 `CUSTOM_RBDL_PATH` 为它的安装前缀。调用方应使用与所安装静态库匹配的编译器和架构。

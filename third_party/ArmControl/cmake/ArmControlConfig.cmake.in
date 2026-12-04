@@ -8,4 +8,17 @@ find_dependency(daqp CONFIG)
 
 include("${CMAKE_CURRENT_LIST_DIR}/ArmControlDependencyTargets.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/ArmControlTargets.cmake")
+
+set(ArmControl_core_FOUND TRUE)
+set(ArmControl_urdf_FOUND OFF)
+if(@ARM_CTRL_BUILD_URDF@)
+    # 只有使用方环境能找到 TinyXML2 时才导入 urdf 目标；
+    # 这样只请求 core 组件的工程不会因为缺少 TinyXML2 而配置失败。
+    find_package(tinyxml2 CONFIG QUIET)
+    if(tinyxml2_FOUND)
+        include("${CMAKE_CURRENT_LIST_DIR}/ArmControlUrdfTargets.cmake")
+        set(ArmControl_urdf_FOUND TRUE)
+    endif()
+endif()
+
 check_required_components(ArmControl)
