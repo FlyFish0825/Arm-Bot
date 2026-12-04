@@ -233,7 +233,8 @@ M7 失败明细记录协议（10 万步，已删除，可重建）
 【6. 复现说明】
 - 所有测试程序为临时脚本（单个 bench.cpp + nanoflann.hpp），用 GCC 15.2
   以 -O3 -DNDEBUG 编译，直接编译 ArmControl 源码（robot_model.cpp、
-  inverse_kinematics.cpp）与 src/urdf_arm.cpp，运行后已删除。
+  inverse_kinematics.cpp）与当时的 URDF 导入实现（现为
+  third_party/ArmControl/src/urdf_model.cpp），运行后已删除。
 - 随机种子: 场景 A 用 mt19937(1000+rpm)；场景 B 目标用
   20261128*31+m、管理器用 3000+m；随机采样库用 20261128；
   失败样本库轮次用 98765+101*episode+rpm。

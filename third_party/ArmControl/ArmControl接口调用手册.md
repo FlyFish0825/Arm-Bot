@@ -249,15 +249,15 @@ params.tool_pose_in_flange = tool_calibration;  // 工具相对法兰的位姿
 RobotModelFor<N> model(params);                 // 参数在构造时拷贝进模型
 ```
 
-**从 URDF 导入**（本项目的七轴双臂就是这样用的）：
+**从 URDF 导入**（本项目的七轴双臂就是这样用的，详见 4.8）：
 
 ```cpp
-#include "urdf_arm.hpp"
-const auto imported = arm_urdf::loadUrdfKinematics<7>(path, "base_link", "left_eef");
+#include <arm_ctrl/urdf_model.hpp>
+const auto imported = arm_ctrl::urdf::importUrdfModel<7>(path, "base_link", "left_eef");
 const arm_ctrl::RobotModelFor<7> model(imported.params);
 ```
 
-导入时惯性和质量被填零，只有运动学可用，`gravity/massMatrix/inverseDynamics` 会返回零。导入结果里的 `imported.joints[i].lower_rad/upper_rad` 保留了 URDF 的原始（可能不对称）限位；`model.angleLimits()` 只能表示对称限位，检查实际角度范围时用前者。
+导入时如果 URDF 缺少 `<inertial>`，对应连杆的质量和惯性会被填零，`gravity/massMatrix/inverseDynamics` 对该连杆没有贡献。导入结果里的 `imported.lower_rad[i]/upper_rad[i]` 保留了 URDF 的原始（可能不对称）限位；`model.angleLimits()` 只能表示对称限位，检查实际角度范围时用前者。
 
 ### 4.4 关键概念：`kin` 是这一拍的位姿缓存
 
@@ -419,10 +419,62 @@ const JointVecFor<N> ddq = M.ldlt().solve(tau_applied - C_dq - G);
 | 点雅可比断言失败或越界 | `link_index` 从 0 开始，最大 `N-1` |
 | 重力补偿恒为零 | 自定义参数的连杆质量/质心没填，或用了 URDF 导入的运动学参数（惯性和质量为零） |
 | 力矩与真机对不上 | 没补电机附加惯量：`M.diagonal() += armature`、`tau += armature * ddq`；或忽略了摩擦和负载 |
-| 角度限位与 URDF 不一致 | `angleLimits()` 只返回对称幅值；URDF 的非对称限位在 `imported.joints` 里 |
+| 角度限位与 URDF 不一致 | `angleLimits()` 只返回对称幅值；URDF 的非对称限位在 `imported.lower_rad/upper_rad` 里 |
 | 多线程偶发错误结果 | 一个 `RobotModelFor` 实例只由一条线程使用，每条臂/每个线程各建一个 |
 | 控制循环抖动或初始化卡顿 | 模型构造放在初始化阶段，不要每拍构造 `RobotModelFor` |
 | 返回引用失效 | `home()`、`angleLimits()` 的引用绑定在模型实例上，模型销毁后需改用拷贝的数值 |
+
+### 4.8 URDF 导入与模型头文件导出（可选组件 `arm_ctrl::urdf`）
+
+URDF 解析不属于 core：它作为可选组件编译，依赖 TinyXML2；core-only 工程不会链接它。CMake 打开方式：
+
+```cmake
+set(ARM_CTRL_BUILD_URDF ON)
+add_subdirectory(third_party/ArmControl ...)
+target_link_libraries(my_app PRIVATE arm_ctrl::urdf)  # 需要解析 URDF 时
+```
+
+**运行时导入**：适合上位机/仿真，初始化时读一次文件。
+
+```cpp
+#include <arm_ctrl/urdf_model.hpp>
+
+// 先探测轴数，再选对应的编译期模板。
+const auto info = arm_ctrl::urdf::inspectUrdfChain(path, "base_link", "tool0");
+if (info.joint_count != 7) { /* 报错或选择其他模板 */ }
+
+auto data = arm_ctrl::urdf::importUrdfModel<7>(path, "base_link", "tool0");
+arm_ctrl::RobotModelFor<7> model(data.params);
+```
+
+`RobotModelData<N>` 的字段：
+
+| 字段 | 含义 |
+| --- | --- |
+| `params` | `ArmParamsFor<N>`，直接传给 `RobotModelFor<N>` |
+| `joint_names` | J1..JN 名称，仅作标记；`params.joints[i].name` 保持 `nullptr` |
+| `lower_rad`、`upper_rad` | URDF 原始非对称位置限位 [rad]；continuous 为 ±inf |
+| `effort_nm`、`velocity_rad_s` | URDF 力/速度上限；未提供时为 0 |
+
+**编译进下位机**：用 `urdf_to_header` 把模型导出为只依赖 `arm_ctrl/model_data.hpp` 的 C++ 头文件，运行时不再需要 URDF 或 TinyXML2。
+
+```bash
+urdf_to_header --urdf robot.urdf --base base_link --tip tool0 --dof 7 \
+               --out generated/robot_model.hpp \
+               --namespace robot_model --symbol robot
+```
+
+生成文件用法：
+
+```cpp
+#include "generated/robot_model.hpp"
+const arm_ctrl::RobotModelFor<7> model(robot_model::robot().params);
+```
+
+- 生成的函数返回 `const RobotModelData<N>&`，数据在首次调用时静态初始化一次。
+- 下位机只需 `target_link_libraries(... PRIVATE arm_ctrl::core)`，不需要 TinyXML2。
+- URDF 改动后要重新运行 `urdf_to_header`（本仓库可用 `cmake --build build --target regenerate_school_models`）。
+- 导出器会校验数据合法性；非法质量、惯性、限位或命名会在生成阶段报错。
 
 ## 5. 逆运动学｜从世界系工具目标得到关节角
 

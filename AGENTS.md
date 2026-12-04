@@ -4,9 +4,10 @@
 
 ## 1. 目录组织约定
 
-- `src/`：仅存放主程序与核心功能库代码（如 `main.cpp`、`school_arm.hpp`、`urdf_arm.*`、`support/`）。
+- `src/`：仅存放主程序与核心功能库代码（如 `main.cpp`、`school_arm.hpp`、`support/`）。通用的 URDF 导入/模型导出放在 `third_party/ArmControl` 的可选 `arm_ctrl::urdf` 组件中，不再放回 `src/`。
 - `tests/`：独立测试程序与验证脚本统一放在 `tests/` 目录下（如 `tests/school_urdf_fk.cpp`），不要混放在 `src/` 中。
 - `third_party/ArmControl/tests/`：内置 `ArmControl` 库的单元测试位于其自带的 `tests/` 目录。
+- `models/school/generated/`：由 `urdf_to_header` 生成的模型头文件，属于源码产物，URDF 变更后需重新生成。
 - `docs/`：基准测试汇总与说明文档放在 `docs/` 目录。
 
 ## 2. 中文注释规范（强制）
