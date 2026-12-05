@@ -37,6 +37,7 @@ add_library(arm_ctrl_core STATIC
     src/joint_demo.cpp
     src/position_controller.cpp
     src/safety_velocity_qp.cpp
+    src/admittance_controller.cpp
 )
 add_library(arm_ctrl::core ALIAS arm_ctrl_core)
 set_target_properties(arm_ctrl_core PROPERTIES EXPORT_NAME core OUTPUT_NAME arm_ctrl)
@@ -129,7 +130,7 @@ if(BUILD_TESTING AND CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
     # Eigen 在启用断言时检查测试覆盖到的算法路径是否分配堆内存。
     target_compile_definitions(arm_ctrl_core PUBLIC EIGEN_RUNTIME_NO_MALLOC)
 
-    foreach(module IN ITEMS config robot_model inverse_kinematics joint_demo position_controller safety_velocity_qp joint_counts)
+    foreach(module IN ITEMS config robot_model inverse_kinematics joint_demo position_controller safety_velocity_qp joint_counts admittance_controller)
         add_executable(test_${module} tests/test_${module}.cpp)
         target_link_libraries(test_${module} PRIVATE arm_ctrl::core)
         add_test(NAME ${module} COMMAND test_${module})

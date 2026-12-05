@@ -42,6 +42,9 @@ using JointMatrix = JointMatrixFor<kArmDof>;
 // 笛卡尔空间六维速度/位姿误差旋量：[线速度 m/s (或位置误差 m); 角速度 rad/s (或轴角误差 rad)]，世界系。
 using TwistVec = Eigen::Matrix<double, kCartesianDof, 1>;
 
+// 笛卡尔空间六维通用列向量（分量含义由使用场景决定，如导纳增益、漂移等），世界系。
+using Vec6 = Eigen::Matrix<double, kCartesianDof, 1>;
+
 // 笛卡尔空间六维广义力/力矩：[力 N; 力矩 N·m]，世界系。
 using WrenchVec = Eigen::Matrix<double, kCartesianDof, 1>;
 
