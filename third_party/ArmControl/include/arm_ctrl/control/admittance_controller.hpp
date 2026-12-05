@@ -6,6 +6,7 @@
 #pragma once
 
 #include "arm_ctrl/ctrl_types.hpp"
+#include "arm_ctrl/control/admittance_pullback.hpp"
 
 namespace arm_ctrl {
 
@@ -64,6 +65,12 @@ public:
     AdmittanceStatus update(const WrenchVec& wrench_world, Pose& target_tool_pose_out,
                             TwistVec& twist_out);
 
+    // 功能：在本拍积分中加入可行参考回拉，限制虚拟目标领先受约束参考的距离。
+    // 输入：wrench_world 为世界系外力/力矩；feedback 使用本拍开始时的可行工具位姿。
+    // 输出：target_tool_pose_out、twist_out 及返回状态同 update；冻结时保持目标，失败时整拍不写入。
+    AdmittanceStatus updateWithFeedback(const WrenchVec& wrench_world, const AdmittancePullback& feedback,
+                                        Pose& target_tool_pose_out, TwistVec& twist_out);
+
     // 功能：冻结导纳（失败兜底用）：停止积分，输出保持冻结时目标；速度清零。
     void freeze();
 
@@ -82,6 +89,9 @@ public:
     const Pose& basePose() const { return base_; }
 
 private:
+    // 功能：共用单拍积分与提交路径。feedback 为空表示自由导纳；其余输入输出与 update 相同。
+    AdmittanceStatus advance(const WrenchVec& wrench_world, const AdmittancePullback* feedback,
+                             Pose& target_tool_pose_out, TwistVec& twist_out);
     // 功能：参数合法性校验，非法时抛出 std::invalid_argument。
     static void validate(const AdmittanceParams& params);
     // 功能：按当前漂移与基准位姿组合目标工具位姿。

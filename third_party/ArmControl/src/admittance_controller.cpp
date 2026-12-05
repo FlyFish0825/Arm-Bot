@@ -1,6 +1,8 @@
 // 6 维各向异性导纳控制器实现：
 // 半隐式欧拉积分 + 逐轴速度限幅 + 漂移限幅（牵引绳）+ 冻结/恢复；全程定长 Eigen 运算，零堆分配。
 #include "arm_ctrl/control/admittance_controller.hpp"
+#include "arm_ctrl/control/admittance_gains.hpp"
+#include "arm_ctrl/control/detail/admittance_pullback_impl.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -51,9 +53,7 @@ Eigen::Vector3d rotationVelocity(const Eigen::Matrix3d& dR, double dt) {
 
 // 功能：校验导纳参数并抛异常，规则见头文件。
 void AdmittanceController::validate(const AdmittanceParams& params) {
-    if (!params.M.allFinite() || !params.D.allFinite() || !params.K.allFinite() ||
-        (params.M.array() <= 0.0).any() || (params.D.array() < 0.0).any() ||
-        (params.K.array() < 0.0).any()) {
+    if (!validAdmittanceGains(params.M, params.D, params.K, params.dt_s)) {
         throw std::invalid_argument("Invalid admittance gains (M/D/K)");
     }
     if (!std::isfinite(params.dt_s) || params.dt_s <= 0.0 ||
@@ -62,13 +62,6 @@ void AdmittanceController::validate(const AdmittanceParams& params) {
         !std::isfinite(params.leash_trans) || params.leash_trans < 0.0 ||
         !std::isfinite(params.leash_rot) || params.leash_rot < 0.0) {
         throw std::invalid_argument("Invalid admittance period or limits");
-    }
-    // 单轴自由响应的离散稳定边界为 K·dt²/M + 2D·dt/M = 4，等号处也会持续交替振荡。
-    const long double dt = params.dt_s;
-    for (int axis = 0; axis < 6; ++axis) {
-        if (dt * (params.K[axis] * dt + 2.0L * params.D[axis]) / params.M[axis] >= 4.0L) {
-            throw std::invalid_argument("Admittance gains exceed the integration stability limit");
-        }
     }
 }
 
@@ -120,6 +113,18 @@ void AdmittanceController::composeTarget(Pose& out) const {
 // 功能：单拍推进（半隐式欧拉 + 速度/漂移限幅），详见头文件。
 AdmittanceStatus AdmittanceController::update(const WrenchVec& wrench_world,
                                               Pose& target_tool_pose_out, TwistVec& twist_out) {
+    return advance(wrench_world, nullptr, target_tool_pose_out, twist_out);
+}
+
+// 功能：带可行状态反馈推进一拍；输入时序、输出及失败行为见公开接口。
+AdmittanceStatus AdmittanceController::updateWithFeedback(const WrenchVec& wrench_world,
+        const AdmittancePullback& feedback, Pose& target_tool_pose_out, TwistVec& twist_out) {
+    return advance(wrench_world, &feedback, target_tool_pose_out, twist_out);
+}
+
+// 功能：在局部候选上积分、投影和限幅；输入为世界系广义力及可选反馈，成功后提交位姿与旋量。
+AdmittanceStatus AdmittanceController::advance(const WrenchVec& wrench_world, const AdmittancePullback* feedback,
+                                               Pose& target_tool_pose_out, TwistVec& twist_out) {
     if (!ready_) {
         return AdmittanceStatus::NotReady;
     }
@@ -136,9 +141,12 @@ AdmittanceStatus AdmittanceController::update(const WrenchVec& wrench_world,
     // 不写成员也不写调用方输出，保证下一拍从上一拍的有效状态继续。
     // 1) 半隐式欧拉：v_next = v + (F - D·v - K·x)·M⁻¹·dt
     TwistVec v_next = v_;
-    v_next += (wrench_world - params_.D.cwiseProduct(v_next) - params_.K.cwiseProduct(x_))
-                  .cwiseQuotient(params_.M) *
-              params_.dt_s;
+    if (feedback && feedback->suspend_dynamics) {
+        v_next.setZero();
+    } else {
+        v_next += (wrench_world - params_.D.cwiseProduct(v_next) - params_.K.cwiseProduct(x_))
+                      .cwiseQuotient(params_.M) * params_.dt_s;
+    }
     if (!v_next.allFinite()) {
         return AdmittanceStatus::InvalidInput;  // 积分溢出：状态与输出保持上一拍
     }
@@ -160,13 +168,17 @@ AdmittanceStatus AdmittanceController::update(const WrenchVec& wrench_world,
     }
 
     // 3) 位置积分并施加漂移限幅（牵引绳）；输出旋量如实反映本拍位姿变化。
+    TwistVec twist_next = v_next;  // 积分步进速度；可选回拉只在本拍叠加，不积成下一拍的动量。
+    if (feedback && !detail::pullbackStep(*feedback, base_, x_, drift_rotation_, params_.dt_s,
+            params_.max_vel_trans, params_.max_vel_rot, v_next, twist_next)) {
+        return AdmittanceStatus::InvalidInput;
+    }
     Vec6 x_next = x_;
-    x_next += v_next * params_.dt_s;
+    x_next += twist_next * params_.dt_s;
     if (!x_next.allFinite()) {
         return AdmittanceStatus::InvalidInput;  // 位移积分溢出：整拍回滚
     }
     const Eigen::Vector3d previous_translation = x_.head<3>();  // 上一拍世界系平移漂移 [m]。
-    TwistVec twist_next = v_next;  // 自由运动时，本拍积分速度就是输出旋量。
     const int trans_clip = applyLeash(params_.leash_trans, x_next.head<3>(), v_next.head<3>());
     const int rot_clip = applyLeash(params_.leash_rot, x_next.tail<3>(), v_next.tail<3>());
     if (trans_clip < 0 || rot_clip < 0) {
