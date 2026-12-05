@@ -5,10 +5,13 @@
 #define ARM_CTRL_SAFETY_VELOCITY_QP_HPP
 
 #include "arm_ctrl/ctrl_types.hpp"
+#include "arm_ctrl/control/joint_motion_bounds.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <tuple>
 #include <utility>
 
@@ -22,6 +25,7 @@ struct ArmVelocityTaskFor {
     TwistVec desired_twist = TwistVec::Zero();                           // 期望世界系工具旋量：[线速度 m/s; 角速度 rad/s]。
     bool locked = false;                                                 // 为 true 时锁定该臂：直接强制 dq == known_dq，不自由优化。
     JointVecFor<JointCount> known_dq = JointVecFor<JointCount>::Zero();  // locked 为 true 时指定的已知关节速度 [rad/s]。
+    std::optional<JointMotionBoundsFor<JointCount>> motion_bounds;      // 可选单拍加速度、制动约束；默认沿用位置/速度边界。
 };
 
 // 默认六轴单臂速度任务类型别名。
@@ -167,7 +171,40 @@ public:
     // 功能：组装全部机械臂任务二次目标（最小化 ||J*dq - desired_twist||² + ε||dq||²）与硬/软不等式约束并求解最优关节速度。
     // 输入：input - 本拍各臂任务、锁定标志及最多 MaxContacts 条线性约束。
     // 输出：VelocityQPResultFor（含状态码、拼接关节速度 dq [rad/s]、最大软约束违背量与求解器码）。
-    Result solve(const Input& input);
+    Result solve(const Input& input) { return solveImpl(input, false); }
+
+    // 功能：求本拍最小关节速度制动参考；每条臂须提供 motion_bounds 及同步的上一拍速度。
+    // 输入：沿用当前全部位置、制动能力、锁定臂和碰撞约束；禁止反向或增加单轴速度幅值。
+    // 输出：同 solve；缺少制动能力返回 InvalidInput，约束冲突返回 Infeasible。
+    Result solveBrake(const Input& input) {
+        auto result = solveImpl(input, true);
+        if (result.status != VelocityQPStatus::Solved) return result;
+        // 若硬约束要求所有运动轴保持原速，则这拍没有可执行的减速动作。
+        // 使用与 DAQP 后验检查相同的速度容差，避免把数值抖动当成有效制动。
+        constexpr double tolerance = 2e-6;
+        bool moving = false, decelerating = false;
+        int index = 0;
+        // 检查单臂：以其上拍速度 [rad/s] 和当前盒约束分辨实际减速，累计到整个关节组。
+        const auto check = [&](const auto& arm) {
+            for (double previous : arm.motion_bounds->previous_dq) {
+                const double speed = std::abs(result.dq[index]);
+                const double nearest = std::clamp(0.0, lower_[index], upper_[index]);
+                // 低加速度、短周期时，单拍可用减速量本身就可能小于求解容差。
+                const double threshold = std::max(32 * std::numeric_limits<double>::epsilon() * std::abs(previous),
+                    std::min(tolerance, 0.5 * std::abs(previous - nearest)));
+                moving |= std::abs(previous) > tolerance;
+                decelerating |= speed <= tolerance && std::abs(previous) > tolerance;
+                decelerating |= std::abs(previous) - speed > threshold;
+                ++index;
+            }
+        };
+        std::apply([&](const auto&... arms) { (check(arms), ...); }, input.arms);
+        if (moving && !decelerating) {
+            result.status = VelocityQPStatus::Infeasible;
+            result.dq.setZero();
+        }
+        return result;
+    }
 
     // 功能：在编译期查询第 Arm 条臂的关节自由度数。
     template <std::size_t Arm>
@@ -184,16 +221,18 @@ public:
     }
 
 private:
+    // 功能：按制动标志选取目标函数，复用同一套约束装配、求解及后验检查。输入输出同公开入口。
+    Result solveImpl(const Input& input, bool braking);
     // 功能：校验并填入第 Arm 条臂的 Hessian 块、梯度向量与位置/速度硬边界。
     // 输入：input - QP 输入；result - 若发现边界冲突将写入 Infeasible 状态。
     // 输出：输入合法且可行返回 true，否则返回 false。
     template <std::size_t Arm>
-    bool prepareArm(const Input& input, Result& result);
+    bool prepareArm(const Input& input, Result& result, bool braking);
 
     // 功能：利用编译期索引序列展开依次调用各臂的 prepareArm。
     template <std::size_t... Arms>
-    bool prepareArms(const Input& input, Result& result, std::index_sequence<Arms...>) {
-        return (prepareArm<Arms>(input, result) && ...);
+    bool prepareArms(const Input& input, Result& result, bool braking, std::index_sequence<Arms...>) {
+        return (prepareArm<Arms>(input, result, braking) && ...);
     }
 
     using Hessian = Eigen::Matrix<double, kVariables, kVariables, Eigen::RowMajor>;       // 行主序二次型矩阵类型。
