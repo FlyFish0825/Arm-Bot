@@ -1,6 +1,6 @@
 // 机械臂运动学与刚体动力学 RBDL 后端实现：
 // 负责刚体树搭建、世界系位姿/雅可比变换、RNEA 逆动力学及 CRBA 质量矩阵计算，并在构造时预分配全部工作区。
-#include "arm_ctrl/robot_model.hpp"
+#include "arm_ctrl/model/robot_model.hpp"
 
 #include <rbdl/rbdl.h>
 #include <cmath>

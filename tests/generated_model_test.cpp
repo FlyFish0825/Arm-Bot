@@ -3,7 +3,7 @@
 #include "generated/left_arm_model.hpp"
 #include "generated/right_arm_model.hpp"
 
-#include <arm_ctrl/robot_model.hpp>
+#include <arm_ctrl/model/robot_model.hpp>
 
 #include <cmath>
 #include <cstdlib>

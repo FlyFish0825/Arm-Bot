@@ -1,8 +1,8 @@
 // 多自由度模板泛化与异构多臂联合 QP 单元测试：
 // 验证 7 轴、8 轴下的 FK/雅可比/动力学/IK/Ruckig/DAQP 全链路，以及 6+7+8 轴（21 变量）异构混合 QP。
-#include "arm_ctrl/inverse_kinematics.hpp"
-#include "arm_ctrl/position_controller.hpp"
-#include "arm_ctrl/safety_velocity_qp.hpp"
+#include "arm_ctrl/kinematics/inverse_kinematics.hpp"
+#include "arm_ctrl/control/position_controller.hpp"
+#include "arm_ctrl/control/safety_velocity_qp.hpp"
 #include "serial_chain_fixture.hpp"
 #include "test_support.hpp"
 

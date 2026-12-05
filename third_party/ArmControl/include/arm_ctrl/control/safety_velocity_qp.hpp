@@ -240,7 +240,7 @@ using VelocityConstraint = ArmVelocityConstraint<kNumArms>;
 }  // namespace arm_ctrl
 
 #ifndef ARM_CTRL_DETAIL_SAFETY_VELOCITY_QP_IMPL_HPP
-#include "arm_ctrl/detail/safety_velocity_qp_impl.hpp"
+#include "arm_ctrl/control/detail/safety_velocity_qp_impl.hpp"
 #endif
 
 #endif  // ARM_CTRL_SAFETY_VELOCITY_QP_HPP

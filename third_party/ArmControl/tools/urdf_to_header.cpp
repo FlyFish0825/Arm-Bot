@@ -1,6 +1,6 @@
-// urdf_to_header：把 URDF 串联链导出为只依赖 arm_ctrl/model_data.hpp 的 C++ 头文件。
+// urdf_to_header：把 URDF 串联链导出为只依赖 arm_ctrl/model/model_data.hpp 的 C++ 头文件。
 // 生成结果可直接编译进只链接 arm_ctrl::core 的下位机工程，运行时不再读取 URDF。
-#include <arm_ctrl/urdf_model.hpp>
+#include <arm_ctrl/io/urdf_model.hpp>
 
 #include <cstdlib>
 #include <exception>

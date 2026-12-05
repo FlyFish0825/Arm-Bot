@@ -4,11 +4,11 @@
 // URDF 串联链导入与模型头文件导出（可选组件 arm_ctrl::urdf）。
 //
 // 本文件依赖 TinyXML2，只在初始化/构建阶段使用；生成的模型头文件只依赖
-// arm_ctrl/model_data.hpp，可在只链接 arm_ctrl::core 的工程中直接编译。
+// arm_ctrl/model/model_data.hpp，可在只链接 arm_ctrl::core 的工程中直接编译。
 // ============================================================================
 
-#include "arm_ctrl/model_data.hpp"
-#include "arm_ctrl/robot_params.hpp"
+#include "arm_ctrl/model/model_data.hpp"
+#include "arm_ctrl/model/robot_params.hpp"
 
 #include <algorithm>
 #include <array>
@@ -329,7 +329,7 @@ std::string makeModelHeaderSource(const arm_ctrl::RobotModelData<JointCount>& mo
 
     out << "#pragma once\n\n"
         << "// 本文件由 ArmControl urdf_to_header 自动生成，请勿手工修改。\n"
-        << "#include <arm_ctrl/model_data.hpp>\n"
+        << "#include <arm_ctrl/model/model_data.hpp>\n"
         << "#include <limits>\n\n";
     if (!name_space.empty()) {
         out << "namespace " << name_space << " {\n\n";

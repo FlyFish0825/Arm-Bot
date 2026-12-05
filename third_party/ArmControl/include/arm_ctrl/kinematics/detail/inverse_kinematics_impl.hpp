@@ -3,7 +3,7 @@
 #define ARM_CTRL_DETAIL_INVERSE_KINEMATICS_IMPL_HPP
 
 #ifndef ARM_CTRL_INVERSE_KINEMATICS_HPP
-#include "arm_ctrl/inverse_kinematics.hpp"
+#include "arm_ctrl/kinematics/inverse_kinematics.hpp"
 #endif
 
 #include <Eigen/Cholesky>

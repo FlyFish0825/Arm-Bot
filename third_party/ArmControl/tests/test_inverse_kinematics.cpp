@@ -1,6 +1,6 @@
 // ArmControl 逆运动学（IK）单元测试：覆盖三种 DLS 模式、腕部奇异、多初值限位/恢复/随机池及时间预算超时保护。
-#include "arm_ctrl/inverse_kinematics.hpp"
-#include "arm_ctrl/robot_model.hpp"
+#include "arm_ctrl/kinematics/inverse_kinematics.hpp"
+#include "arm_ctrl/model/robot_model.hpp"
 #include "test_support.hpp"
 
 #include <array>

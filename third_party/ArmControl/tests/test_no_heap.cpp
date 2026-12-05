@@ -1,8 +1,8 @@
 // 全库组合零堆内存分配回归测试（仅 MinGW x64 下通过链接器 --wrap 钩子运行）：
 // 验证 RBDL + Ruckig + DAQP（含单/双/三臂及 6+7+8 混合 QP）在初始化完成后连续 1000 步不产生任何堆分配。
-#include "arm_ctrl/position_controller.hpp"
-#include "arm_ctrl/robot_model.hpp"
-#include "arm_ctrl/safety_velocity_qp.hpp"
+#include "arm_ctrl/control/position_controller.hpp"
+#include "arm_ctrl/model/robot_model.hpp"
+#include "arm_ctrl/control/safety_velocity_qp.hpp"
 #include "serial_chain_fixture.hpp"
 #include "test_support.hpp"
 

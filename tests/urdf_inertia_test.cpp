@@ -1,7 +1,7 @@
 // 独立测试程序：验证 URDF 刚体惯性解析、固定子树平行轴合并、主轴特征分解及 ArmControl 动力学一致性。
-#include <arm_ctrl/urdf_model.hpp>
+#include <arm_ctrl/io/urdf_model.hpp>
 
-#include <arm_ctrl/robot_model.hpp>
+#include <arm_ctrl/model/robot_model.hpp>
 
 #include <Eigen/Geometry>
 #include <cmath>

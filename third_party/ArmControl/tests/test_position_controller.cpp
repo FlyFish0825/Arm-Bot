@@ -1,5 +1,5 @@
 // PositionController（Ruckig 插补器）单元测试：校验未初始化保护、限幅运动、平稳到达及超程拦截。
-#include "arm_ctrl/position_controller.hpp"
+#include "arm_ctrl/control/position_controller.hpp"
 #include "test_support.hpp"
 
 #include <cmath>

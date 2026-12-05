@@ -1,6 +1,6 @@
 // 多臂安全速度 QP（DAQP）单元测试：
 // 验证单臂、双臂、三臂与四臂实例，含位置速度硬界、锁定臂、硬/软不等式约束、工作区复用与性能统计。
-#include "arm_ctrl/safety_velocity_qp.hpp"
+#include "arm_ctrl/control/safety_velocity_qp.hpp"
 #include "test_support.hpp"
 
 #include <chrono>

@@ -93,8 +93,8 @@ if(ARM_CTRL_BUILD_URDF)
     install(TARGETS arm_ctrl_urdf EXPORT ArmControlUrdfTargets
         ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
     )
-    install(FILES include/arm_ctrl/urdf_model.hpp
-        DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/arm_ctrl"
+    install(FILES include/arm_ctrl/io/urdf_model.hpp
+        DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/arm_ctrl/io"
     )
     install(EXPORT ArmControlUrdfTargets NAMESPACE arm_ctrl:: DESTINATION "${arm_control_package_dir}")
 

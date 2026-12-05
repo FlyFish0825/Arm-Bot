@@ -5,8 +5,8 @@
 #include "collision/school_collision.hpp"
 #include "school_arm.hpp"
 
-#include <arm_ctrl/inverse_kinematics.hpp>
-#include <arm_ctrl/urdf_model.hpp>
+#include <arm_ctrl/kinematics/inverse_kinematics.hpp>
+#include <arm_ctrl/io/urdf_model.hpp>
 
 #include <Eigen/Core>
 #include <Eigen/Geometry>

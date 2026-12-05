@@ -2,7 +2,7 @@
 #ifndef ARM_CTRL_INVERSE_KINEMATICS_HPP
 #define ARM_CTRL_INVERSE_KINEMATICS_HPP
 
-#include "arm_ctrl/robot_model.hpp"
+#include "arm_ctrl/model/robot_model.hpp"
 
 #include <random>
 
@@ -91,7 +91,7 @@ IKStatus inverseKinematicsMultiStart(const RobotModelFor<JointCount>& model, con
 }  // namespace arm_ctrl
 
 #ifndef ARM_CTRL_DETAIL_INVERSE_KINEMATICS_IMPL_HPP
-#include "arm_ctrl/detail/inverse_kinematics_impl.hpp"
+#include "arm_ctrl/kinematics/detail/inverse_kinematics_impl.hpp"
 #endif
 
 #endif  // ARM_CTRL_INVERSE_KINEMATICS_HPP

@@ -7,7 +7,7 @@
 // 包含它，并用其中的 params 构造 RobotModelFor<N>。
 // ============================================================================
 
-#include "arm_ctrl/robot_params.hpp"
+#include "arm_ctrl/model/robot_params.hpp"
 
 #include <array>
 #include <string>

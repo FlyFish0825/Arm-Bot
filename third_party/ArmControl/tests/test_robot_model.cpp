@@ -1,6 +1,6 @@
 // RobotModel 运动学与动力学单元测试：
 // 通过中心有限差分验证工具雅可比、连杆点雅可比、重力势能梯度、质量矩阵对称正定性及逆动力学分解。
-#include "arm_ctrl/robot_model.hpp"
+#include "arm_ctrl/model/robot_model.hpp"
 #include "test_support.hpp"
 
 #include <Eigen/Cholesky>

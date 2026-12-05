@@ -1,6 +1,6 @@
 // 第 1 层基础类型维度、零初始化及 UR5e 默认物理参数合法性单元测试。
 #include "arm_ctrl/ctrl_types.hpp"
-#include "arm_ctrl/robot_params.hpp"
+#include "arm_ctrl/model/robot_params.hpp"
 #include "test_support.hpp"
 
 #include <cmath>

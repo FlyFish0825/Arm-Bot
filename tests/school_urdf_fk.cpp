@@ -1,7 +1,7 @@
 // 独立测试程序：从 URDF 创建左右臂 ArmControl 实例并运行正运动学，可用于核对关节顺序和末端坐标系。
 // 两臂共用指定的底座参考，输出角度用弧度，位置用米，四元数按 WXYZ 排列。
-#include <arm_ctrl/robot_model.hpp>
-#include <arm_ctrl/urdf_model.hpp>
+#include <arm_ctrl/model/robot_model.hpp>
+#include <arm_ctrl/io/urdf_model.hpp>
 
 #include <exception>
 #include <iomanip>

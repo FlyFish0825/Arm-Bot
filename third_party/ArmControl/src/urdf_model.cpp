@@ -1,7 +1,7 @@
 // 解析 URDF 的连杆、刚体惯性与关节，按树结构提取指定的串联链。
 // 固定关节保留坐标变换并将刚性固连子树的惯性合并到上游转动连杆，不占用关节角索引；
 // 力矩、速度和运动范围直接取自 URDF。该实现属于可选的 arm_ctrl::urdf 组件。
-#include "arm_ctrl/urdf_model.hpp"
+#include "arm_ctrl/io/urdf_model.hpp"
 
 #include <Eigen/Eigenvalues>
 #include <Eigen/Geometry>

@@ -1,7 +1,7 @@
 // 多自由度串联机械臂测试夹具头文件：用于按任意关节数 JointCount 构造合成测试模型与运动学约束。
 #pragma once
 
-#include "arm_ctrl/robot_model.hpp"
+#include "arm_ctrl/model/robot_model.hpp"
 
 namespace arm_ctrl::test {
 

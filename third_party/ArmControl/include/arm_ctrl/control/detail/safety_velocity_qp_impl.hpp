@@ -3,7 +3,7 @@
 #define ARM_CTRL_DETAIL_SAFETY_VELOCITY_QP_IMPL_HPP
 
 #ifndef ARM_CTRL_SAFETY_VELOCITY_QP_HPP
-#include "arm_ctrl/safety_velocity_qp.hpp"
+#include "arm_ctrl/control/safety_velocity_qp.hpp"
 #endif
 
 #include <algorithm>

@@ -3,7 +3,7 @@
 #pragma once
 
 #include "arm_ctrl/ctrl_types.hpp"
-#include "arm_ctrl/robot_params.hpp"
+#include "arm_ctrl/model/robot_params.hpp"
 
 #include <cassert>
 #include <memory>

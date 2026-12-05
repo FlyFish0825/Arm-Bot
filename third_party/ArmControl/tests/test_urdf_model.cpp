@@ -1,9 +1,9 @@
 // URDF 导入与模型头文件导出单元测试：
 // 覆盖固定关节/固定子树惯性合并、非对称限位、continuous 关节、缺失惯性、错误输入，
 // 并验证导出的 C++ 头文件只依赖 core 数据类型且包含完整模型参数。
-#include "arm_ctrl/urdf_model.hpp"
+#include "arm_ctrl/io/urdf_model.hpp"
 
-#include "arm_ctrl/robot_model.hpp"
+#include "arm_ctrl/model/robot_model.hpp"
 #include "test_support.hpp"
 
 #include <cmath>
@@ -141,7 +141,7 @@ void testTwoJointImport() {
     // 生成的模型头文件只依赖 core 头文件，并包含完整数据。
     const std::string header =
         arm_ctrl::urdf::makeModelHeaderSource(model, "test_model", "test_robot");
-    require(header.find("#include <arm_ctrl/model_data.hpp>") != std::string::npos,
+    require(header.find("#include <arm_ctrl/model/model_data.hpp>") != std::string::npos,
             "generated header must include model_data.hpp");
     require(header.find("namespace test_model") != std::string::npos,
             "generated namespace missing");

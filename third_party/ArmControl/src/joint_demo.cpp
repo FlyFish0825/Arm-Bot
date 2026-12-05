@@ -1,5 +1,5 @@
 // 演示辅助接口非模板重载实现：将默认六轴接口转发至模板版本以兼容既有调用方。
-#include "arm_ctrl/joint_demo.hpp"
+#include "arm_ctrl/demo/joint_demo.hpp"
 
 namespace arm_ctrl {
 

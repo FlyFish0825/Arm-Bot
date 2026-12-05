@@ -1,6 +1,6 @@
 // DAQP 底层工作区封装实现：
 // 负责绑定问题矩阵/边界指针、初始化和释放 DAQP C 工作区，并在每拍以零堆分配方式更新求解。
-#include "arm_ctrl/safety_velocity_qp.hpp"
+#include "arm_ctrl/control/safety_velocity_qp.hpp"
 
 #include <daqp/api.h>
 #include <daqp/utils.h>

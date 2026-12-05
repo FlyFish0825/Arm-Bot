@@ -1,5 +1,5 @@
 // joint_demo 演示辅助函数单元测试：校验 J2 正弦轨迹解析导数与关节 PD + 重力补偿输出公式。
-#include "arm_ctrl/joint_demo.hpp"
+#include "arm_ctrl/demo/joint_demo.hpp"
 #include "test_support.hpp"
 
 #include <cmath>

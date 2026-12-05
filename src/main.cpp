@@ -6,7 +6,7 @@
 #include "support/school_viewer.hpp"
 #include "school_arm.hpp"
 
-#include <arm_ctrl/inverse_kinematics.hpp>
+#include <arm_ctrl/kinematics/inverse_kinematics.hpp>
 
 #include <algorithm>
 #include <cmath>

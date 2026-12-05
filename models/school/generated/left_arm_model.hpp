@@ -1,7 +1,7 @@
 #pragma once
 
 // 本文件由 ArmControl urdf_to_header 自动生成，请勿手工修改。
-#include <arm_ctrl/model_data.hpp>
+#include <arm_ctrl/model/model_data.hpp>
 #include <limits>
 
 namespace school_model {

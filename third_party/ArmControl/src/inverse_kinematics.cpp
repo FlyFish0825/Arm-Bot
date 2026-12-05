@@ -1,5 +1,5 @@
 // 逆运动学误差辅助函数实现：计算世界系六维位姿误差及旋转误差加权。
-#include "arm_ctrl/inverse_kinematics.hpp"
+#include "arm_ctrl/kinematics/inverse_kinematics.hpp"
 
 namespace arm_ctrl::detail {
 

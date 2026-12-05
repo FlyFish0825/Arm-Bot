@@ -1,6 +1,6 @@
 // 关节空间位置插补后端实现（基于 Ruckig）：
 // 负责参数合法性校验、状态重置、目标下发、单步更新及整段位置极值防越界复核。
-#include "arm_ctrl/position_controller.hpp"
+#include "arm_ctrl/control/position_controller.hpp"
 
 #include <ruckig/ruckig.hpp>
 #include <cmath>
