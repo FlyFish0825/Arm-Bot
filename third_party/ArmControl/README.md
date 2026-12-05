@@ -24,6 +24,34 @@ ArmControl 是独立构建的 C++17 机械臂算法库。库提供单臂模型�
 
 阻抗摩擦补偿仅在 `friction_model` 和 `friction_user` 均非空时启用。启用库仑＋黏滞或 Stribeck 模型时，分别传入 `FrictionParamsFor<N>` 或 `StribeckParamsFor<N>` 对象的地址；对象由调用方持有，生命周期须覆盖控制器的使用。仅填写 `friction_default_params` 也需显式传递其地址才能启用。阻抗控制器在力矩限幅前检查合成结果；任何关节出现非有限值时返回 `InvalidInput`，整组输出保持调用前的值。
 
+### 可选的柔顺控制扩展
+
+- 平滑摩擦补偿在 `control/smooth_friction.hpp`。以逐轴库仑幅值、黏性系数、平滑宽度和补偿比例构造 `SmoothFrictionFor<N> model(fc, fv, width, fraction)`，再设置 `p.friction_model = &SmoothFrictionFor<N>::evaluate` 和 `p.friction_user = &model`。参数对象须活到最后一次回调。阻抗入口使用其输入的关节速度，公式为 `fraction * (fc * tanh(dq / width) + fv * dq)`。
+- 速度任务可用 `task.motion_bounds.emplace()` 启用关节加速度和制动硬界。构造 QP 前填写各轴正值 `limits.max_acceleration`；每次求解前写入上一拍已接受的 `previous_dq`，另可配置内缩余量 `margin` 和制动比例 `brake_fraction`。朝某一侧的速度幅值满足 `v·dt + v²/(2·a_brake) ≤ 该侧剩余行程`，其中 `a_brake = max_acceleration * brake_fraction`。多轴、锁定臂及碰撞行共享同一次求解；冲突返回 `Infeasible`。该模型按一个参考周期预留行程，实际驱动延迟和制动能力需由调用方计入余量与参数。
+- 导纳回拉使用 `updateWithFeedback(wrench, feedback, target, twist)`。从**本拍开始时**已接受的关节参考计算 FK，填入 `feedback.feasible_pose`；设置非负 `gain`、`max_linear`、`max_angular`，限速为零的方向关闭回拉。旋转沿世界系最短弧修正，达到校正速率限制时移除远离可行参考的积分分量。外部仍用返回的位姿与旋量；原有 `update()` 用于自由导纳。
+
+把这些模块组合时，由上层保存已接受的虚拟位姿、关节参考和速度。先在导纳副本上试算下一拍，再用 `trackingTwist(上一拍虚拟位姿, 本拍开始时的可行位姿, 本拍前馈旋量, 六轴跟踪增益, task.desired_twist)` 形成世界系速度任务。只有门控器返回 `Track` 才提交正常积分和参考。被拒绝的副本直接丢弃，驱动侧执行本拍的制动或独立保护。可执行示例见 [受约束参考生成](tests/test_compliance_extensions.cpp) 中的 `checkConstrainedReference()`。算法思路参考 [InfraBot 导纳固件](https://github.com/YaolinDong/infrabot-firmware/blob/main/docs/admittance-control.md)，参数由调用方按自己的机械臂配置。
+
+### 关节柔顺与在线改参
+
+- `control/external_torque_observer.hpp` 按关节正方向估计 `模型力矩 − 关节侧 N·m/A 系数 × 同步力矩电流`，系数含方向和传动比。输出经低通、去偏和随速度变化的软死区处理。零偏学习默认关闭；启用后还要求上层逐拍确认空载且全部关节静止。接触时保持学习关闭，静止接触力会保留。只输入重力与摩擦模型时，加速运动的残差还包含惯性力矩。该输出用于拖动或辅助诊断，力矩符号和参数需在实际机构上核对。
+- `control/joint_admittance_controller.hpp` 直接接收逐轴外力矩 [N·m]。从实测 `q/dq` 复位，以该位置为平衡点，输出本拍关节位置和平均速度。触边清除向外的积分速度；暂停时保持位置并清速度。位置和速度上限由本模块处理，多臂碰撞和制动能力由上层统一检查。
+- `control/parameter_ramp.hpp` 管理目标和生效参数。`request()` 校验新目标，`step(dt)` 按全部分量的速率限制同步推进并重新校验中间值；两步都返回成功后再用 `applied()` 更新对应控制器。M/D/K 可用 `validAdmittanceGains()` 检查给定周期的离散稳定条件，PD 或摩擦参数传入各自的校验器。周期变化需使用对应周期重新校验。
+
+### 上层交接与停止
+
+`supervision/mode_transition.hpp` 支持位置、关节/笛卡尔导纳、关节/笛卡尔阻抗五种模式。驱动须提供共同的关节总力矩端口。位置和导纳适配器可用 `jointServoTorque()` 合成关节 PD 和前馈。交接从实际下发的总力矩起步，`begin()` 通过应用回调将新控制器的参考重建到同步实测 q/dq（笛卡尔模式用其 FK）。`step()` 的回调在过渡期间仍读取反馈并计算出力，同时暂停虚拟积分。相同单位的总力矩平滑混合，最后统一做驱动力矩限制。纯位置驱动需要厂商提供兼容的交接协议。插值用于指令连续性，实际出力与接触稳定性须另行验证。
+
+`supervision/drift_freeze.hpp` 用连续超限时间、位置/转角滞回和释放许可产生 `feedback.suspend_dynamics`。漂移冻结时清积分速度、继续做几何回拉，误差回到双退出门限后可自动恢复；驱动保护和制动锁存使用显式恢复入口。
+
+| 正常 QP 结果 | 本拍驱动动作与状态处理 |
+|---|---|
+| `Solved` 或调用方明确接受的 `SoftConstraintViolated` | 在跟踪状态提交虚拟状态及同拍 q/dq。 |
+| `Infeasible` 或被拒绝的软约束 | 立即冻结正常积分。使用本拍约束和同步参考重新调用 `solveBrake()`；只接受 `Solved` 的制动解。 |
+| `SolverFailure`、`InvalidInput`、无可接受制动解 | 门控返回 `Protect` 且运动参考为空；应用立即撤销旧指令并触发独立驱动保护。 |
+
+制动时 `solveBrake()` 最小化关节速度，保留硬碰撞行、锁定臂、位置边界以及逐轴制动能力；朝零减速且禁止反向。每拍用 `continueBraking()` 重新规划，接受后同步更新已发送的 q/dq。单拍可行性只描述当前模型与约束，不能替代独立保护、反馈新鲜度检查及实际制动距离验证。即使随后有正常解，门控仍锁存；需确认实测已停止、故障已解除并重建参考，才调用 `rearm()`。软件验收用例见 [第二阶段控制与监督测试](tests/test_compliance_supervision.cpp)。
+
 ## 构建与测试
 
 依赖为 Eigen、RBDL、Ruckig 和 DAQP，已安装在本机共享目录 `C:\coding\env`。先执行 `call C:\coding\env\env.cmd` 激活 GCC 15.2 工具链并导出各依赖变量，详见接口手册第 2 节。依赖在其他位置时，可设置 `Eigen3_DIR`、`RBDL_DIR`、`CUSTOM_RBDL_PATH`、`ruckig_DIR` 和 `daqp_DIR`。
