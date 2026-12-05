@@ -130,7 +130,7 @@ if(BUILD_TESTING AND CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
     # Eigen 在启用断言时检查测试覆盖到的算法路径是否分配堆内存。
     target_compile_definitions(arm_ctrl_core PUBLIC EIGEN_RUNTIME_NO_MALLOC)
 
-    foreach(module IN ITEMS config robot_model inverse_kinematics joint_demo position_controller safety_velocity_qp joint_counts admittance_controller)
+    foreach(module IN ITEMS config robot_model inverse_kinematics joint_demo position_controller safety_velocity_qp joint_counts admittance_controller impedance_controller)
         add_executable(test_${module} tests/test_${module}.cpp)
         target_link_libraries(test_${module} PRIVATE arm_ctrl::core)
         add_test(NAME ${module} COMMAND test_${module})
