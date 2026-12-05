@@ -18,11 +18,11 @@
 
 | 已有输入 | 模块 | 输出 |
 | --- | --- | --- |
-| 当前关节角 `q`、关节速度 `dq`、所需关节加速度 `ddq` | [RobotModel](include/arm_ctrl/robot_model.hpp)，使用 RBDL | 工具和连杆的世界系位姿、雅可比、重力与刚体逆动力学 |
-| 目标工具位姿 | [inverseKinematicsMultiStart](include/arm_ctrl/inverse_kinematics.hpp) | 满足位姿容差和关节限位的关节目标，或失败状态 |
-| 当前 `q/dq/ddq` 和目标关节角 | [PositionController](include/arm_ctrl/position_controller.hpp)，使用 Ruckig | 下一拍关节位置、速度、加速度参考 |
-| 各臂关节角、工具雅可比、期望工具速度、线性约束 | [MultiArmVelocityQP](include/arm_ctrl/safety_velocity_qp.hpp)，使用 DAQP | 各臂关节速度和求解状态 |
-| 仿真时间和实测关节状态 | [joint_demo](include/arm_ctrl/joint_demo.hpp) | J2 正弦参考、关节 PD 加重力补偿的力矩 |
+| 当前关节角 `q`、关节速度 `dq`、所需关节加速度 `ddq` | [RobotModel](include/arm_ctrl/model/robot_model.hpp)，使用 RBDL | 工具和连杆的世界系位姿、雅可比、重力与刚体逆动力学 |
+| 目标工具位姿 | [inverseKinematicsMultiStart](include/arm_ctrl/kinematics/inverse_kinematics.hpp) | 满足位姿容差和关节限位的关节目标，或失败状态 |
+| 当前 `q/dq/ddq` 和目标关节角 | [PositionController](include/arm_ctrl/control/position_controller.hpp)，使用 Ruckig | 下一拍关节位置、速度、加速度参考 |
+| 各臂关节角、工具雅可比、期望工具速度、线性约束 | [MultiArmVelocityQP](include/arm_ctrl/control/safety_velocity_qp.hpp)，使用 DAQP | 各臂关节速度和求解状态 |
+| 仿真时间和实测关节状态 | [joint_demo](include/arm_ctrl/demo/joint_demo.hpp) | J2 正弦参考、关节 PD 加重力补偿的力矩 |
 
 ```text
 目标工具位姿 → 多初值 IK → 目标关节角 → Ruckig → 每拍关节位置、速度、加速度
@@ -131,7 +131,7 @@ ctest --test-dir build-armcontrol --output-on-failure
 
 每条臂传入自己的底座外参 `base_pose_in_world`，其中 `xyz_m` 是世界系平移，`quat_wxyz` 的顺序是 **W、X、Y、Z**。`tool_pose_in_flange` 表示工具相对法兰的固定变换。若目标原本在底座系，先用 `T_world_base * T_base_target` 转到世界系，再传给 IK。
 
-[公共类型](include/arm_ctrl/ctrl_types.hpp) · [模型参数](include/arm_ctrl/robot_params.hpp)
+[公共类型](include/arm_ctrl/ctrl_types.hpp) · [模型参数](include/arm_ctrl/model/robot_params.hpp)
 
 ### 3.1 JointLimitsFor\<N\> 的字段
 
@@ -170,7 +170,7 @@ RobotModelFor<N> model(params);                // 初始化时构造一次。
 
 ## 4. RobotModelFor\<N\>｜从关节状态计算机械臂
 
-包含 `arm_ctrl/robot_model.hpp`。`RobotModelFor<N>` 是一条 N 轴转动关节串联臂的**运动学与刚体动力学模型**，职责可以概括为一句话：
+包含 `arm_ctrl/model/robot_model.hpp`。`RobotModelFor<N>` 是一条 N 轴转动关节串联臂的**运动学与刚体动力学模型**，职责可以概括为一句话：
 
 > **输入这一拍的关节角 `q`（以及可选的 `dq`、`ddq`），输出机械臂在这一拍的位置、姿态、雅可比和各项力矩。**
 
@@ -230,7 +230,7 @@ using RobotModel = RobotModelFor<6>;  // 六轴旧名
 **六轴默认 UR5e**：直接默认构造，不需要任何参数。
 
 ```cpp
-#include "arm_ctrl/robot_model.hpp"
+#include "arm_ctrl/model/robot_model.hpp"
 using namespace arm_ctrl;
 
 constexpr int N = 6;
@@ -252,7 +252,7 @@ RobotModelFor<N> model(params);                 // 参数在构造时拷贝进�
 **从 URDF 导入**（本项目的七轴双臂就是这样用的，详见 4.8）：
 
 ```cpp
-#include <arm_ctrl/urdf_model.hpp>
+#include <arm_ctrl/io/urdf_model.hpp>
 const auto imported = arm_ctrl::urdf::importUrdfModel<7>(path, "base_link", "left_eef");
 const arm_ctrl::RobotModelFor<7> model(imported.params);
 ```
@@ -365,7 +365,7 @@ const Eigen::Vector3d v_point = Jp * dq_meas;    // 世界系线速度 [m/s]
 初始化阶段，只执行一次：
 
 ```cpp
-#include "arm_ctrl/robot_model.hpp"
+#include "arm_ctrl/model/robot_model.hpp"
 using namespace arm_ctrl;
 
 constexpr int N = 6;
@@ -437,7 +437,7 @@ target_link_libraries(my_app PRIVATE arm_ctrl::urdf)  # 需要解析 URDF 时
 **运行时导入**：适合上位机/仿真，初始化时读一次文件。
 
 ```cpp
-#include <arm_ctrl/urdf_model.hpp>
+#include <arm_ctrl/io/urdf_model.hpp>
 
 // 先探测轴数，再选对应的编译期模板。
 const auto info = arm_ctrl::urdf::inspectUrdfChain(path, "base_link", "tool0");
@@ -456,7 +456,7 @@ arm_ctrl::RobotModelFor<7> model(data.params);
 | `lower_rad`、`upper_rad` | URDF 原始非对称位置限位 [rad]；continuous 为 ±inf |
 | `effort_nm`、`velocity_rad_s` | URDF 力/速度上限；未提供时为 0 |
 
-**编译进下位机**：用 `urdf_to_header` 把模型导出为只依赖 `arm_ctrl/model_data.hpp` 的 C++ 头文件，运行时不再需要 URDF 或 TinyXML2。
+**编译进下位机**：用 `urdf_to_header` 把模型导出为只依赖 `arm_ctrl/model/model_data.hpp` 的 C++ 头文件，运行时不再需要 URDF 或 TinyXML2。
 
 ```bash
 urdf_to_header --urdf robot.urdf --base base_link --tip tool0 --dof 7 \
@@ -478,7 +478,7 @@ const arm_ctrl::RobotModelFor<7> model(robot_model::robot().params);
 
 ## 5. 逆运动学｜从世界系工具目标得到关节角
 
-包含 `arm_ctrl/inverse_kinematics.hpp` 和模型头文件。
+包含 `arm_ctrl/kinematics/inverse_kinematics.hpp` 和模型头文件。
 
 **作用**：给定一个**世界系工具目标位姿**（位置 + 朝向）和一个关节初值，求出一组让工具到达该位姿的关节角。
 
@@ -498,7 +498,7 @@ const arm_ctrl::RobotModelFor<7> model(robot_model::robot().params);
 ### 5.1 快速上手
 
 ```cpp
-#include "arm_ctrl/inverse_kinematics.hpp"
+#include "arm_ctrl/kinematics/inverse_kinematics.hpp"
 using namespace arm_ctrl;
 
 // 1) 目标：世界系工具位姿
@@ -628,7 +628,7 @@ target_world.linear() = orientation.normalized().toRotationMatrix();
 
 ## 6. PositionControllerFor\<N\>｜生成下一拍关节参考
 
-包含 `arm_ctrl/position_controller.hpp`。
+包含 `arm_ctrl/control/position_controller.hpp`。
 
 **作用**：给定当前关节状态 `q/dq/ddq` 和终点关节角 `q_goal`，每一拍输出一个满足**速度、加速度、jerk 限值**的下一拍关节参考 `q/dq/ddq`。插补算法用 Ruckig 在线轨迹生成（OTG），不是简单的直线插值；它会规划整段平滑加减速轨迹。
 
@@ -637,7 +637,7 @@ target_world.linear() = orientation.normalized().toRotationMatrix();
 ### 6.1 快速上手
 
 ```cpp
-#include "arm_ctrl/position_controller.hpp"
+#include "arm_ctrl/control/position_controller.hpp"
 using namespace arm_ctrl;
 
 constexpr double dt = 0.002;   // 必须与调用 update() 的实际周期一致
@@ -735,7 +735,7 @@ if (new_goal_valid) {
 
 ## 7. 速度 QP｜选择臂数和每臂轴数
 
-包含 `arm_ctrl/safety_velocity_qp.hpp`，求解器为 DAQP。
+包含 `arm_ctrl/control/safety_velocity_qp.hpp`，求解器为 DAQP。
 
 **作用**：在**速度层**为一条或多条臂选择关节速度 `dq`，使各臂工具速度尽量接近期望值，同时满足：
 
@@ -959,7 +959,7 @@ if (out.status == VelocityQPStatus::Solved) {
 
 ## 8. 关节参考与力矩辅助函数
 
-包含 `arm_ctrl/joint_demo.hpp`。[关节演示接口](include/arm_ctrl/joint_demo.hpp)
+包含 `arm_ctrl/demo/joint_demo.hpp`。[关节演示接口](include/arm_ctrl/demo/joint_demo.hpp)
 
 **作用**：提供两个用于快速演示/自检的纯函数，不保存状态：
 
@@ -980,7 +980,7 @@ if (out.status == VelocityQPStatus::Solved) {
 ### 8.2 完整用法
 
 ```cpp
-#include "arm_ctrl/joint_demo.hpp"
+#include "arm_ctrl/demo/joint_demo.hpp"
 #include <algorithm>
 
 using namespace arm_ctrl;

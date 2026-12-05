@@ -41,12 +41,13 @@
 
 | 模块 | 头文件 | 底层依赖 | 主要功能 |
 | --- | --- | --- | --- |
-| 模型与动力学 | `arm_ctrl/robot_model.hpp` | RBDL | 任意轴数 `RobotModelFor<N>`：世界系连杆/TCP 正运动学、点/工具雅可比、重力项、速度偏置力、质量矩阵与 RNEA 逆动力学 |
-| 逆运动学 | `arm_ctrl/inverse_kinematics.hpp` | Eigen | 单/多初值 DLS 逆解（`FixedDLS` / `AdaptiveDLS` / `SelectiveDLS`）、全程关节限位投影（`enforce_limits`）、微秒级时间预算（`time_budget_us`） |
-| 关节轨迹插补 | `arm_ctrl/position_controller.hpp` | Ruckig | 多轴同步 `PositionControllerFor<N>`：受位置/速度/加速度/jerk 约束的平滑插补及全段极值防超程校验 |
-| 多臂安全速度 QP | `arm_ctrl/safety_velocity_qp.hpp` | DAQP | 同轴多臂 `MultiArmVelocityQP` 与异构多臂 `JointGroupVelocityQP`：支持关节位置/速度硬保护、单臂锁定与软/硬线性约束 |
-| 演示辅助 | `arm_ctrl/joint_demo.hpp` | — | J2 正弦轨迹参考与关节 PD + 重力补偿示例 |
-| URDF 导入（可选组件） | `arm_ctrl/urdf_model.hpp` | TinyXML2 | 任意 URDF 串联链 -> `RobotModelData<N>`；可导出为只依赖 `model_data.hpp` 的 C++ 头文件，供 core-only 下位机编译 |
+| 模型与动力学 | `arm_ctrl/model/robot_model.hpp` | RBDL | 任意轴数 `RobotModelFor<N>`：世界系连杆/TCP 正运动学、点/工具雅可比、重力项、速度偏置力、质量矩阵与 RNEA 逆动力学 |
+| 逆运动学 | `arm_ctrl/kinematics/inverse_kinematics.hpp` | Eigen | 单/多初值 DLS 逆解（`FixedDLS` / `AdaptiveDLS` / `SelectiveDLS`）、全程关节限位投影（`enforce_limits`）、微秒级时间预算（`time_budget_us`） |
+| 关节轨迹插补 | `arm_ctrl/control/position_controller.hpp` | Ruckig | 多轴同步 `PositionControllerFor<N>`：受位置/速度/加速度/jerk 约束的平滑插补及全段极值防超程校验 |
+| 多臂安全速度 QP | `arm_ctrl/control/safety_velocity_qp.hpp` | DAQP | 同轴多臂 `MultiArmVelocityQP` 与异构多臂 `JointGroupVelocityQP`：支持关节位置/速度硬保护、单臂锁定与软/硬线性约束 |
+| 导纳 / 阻抗控制 | `arm_ctrl/control/admittance_controller.hpp`、`arm_ctrl/control/impedance_controller.hpp` | Eigen | 6 维各向异性（逐方向 M/D/K）：导纳输出目标位姿与旋量（速度/漂移限幅、冻结恢复）；阻抗输出关节力矩（重力/可插拔摩擦前馈（内置库仑+粘滞与 Stribeck，可自定义）、零空间姿态项、力矩限幅） |
+| 演示辅助 | `arm_ctrl/demo/joint_demo.hpp` | — | J2 正弦轨迹参考与关节 PD + 重力补偿示例 |
+| URDF 导入（可选组件） | `arm_ctrl/io/urdf_model.hpp` | TinyXML2 | 任意 URDF 串联链 -> `RobotModelData<N>`；可导出为只依赖 `model_data.hpp` 的 C++ 头文件，供 core-only 下位机编译 |
 
 详细接口签名、坐标系约定与调用示例见 [ArmControl 接口调用手册](third_party/ArmControl/ArmControl接口调用手册.md)。
 
@@ -57,9 +58,9 @@
 主工程基于 `ArmControl` 完成了从模型导入到仿真闭环控制的完整链路：
 
 1. **URDF 模型与惯性导入（`arm_ctrl::urdf` 可选组件）**
-   * [urdf_model.hpp](third_party/ArmControl/include/arm_ctrl/urdf_model.hpp) / [urdf_model.cpp](third_party/ArmControl/src/urdf_model.cpp) 使用 TinyXML2 解析指定 `base_link -> tip_link` 串联链，自动合并 `fixed` 关节坐标变换。
+   * [urdf_model.hpp](third_party/ArmControl/include/arm_ctrl/io/urdf_model.hpp) / [urdf_model.cpp](third_party/ArmControl/src/urdf_model.cpp) 使用 TinyXML2 解析指定 `base_link -> tip_link` 串联链，自动合并 `fixed` 关节坐标变换。
    * 支持解析 `<inertial>` 并递归合并固连下游子树的刚体质量、质心与惯性张量（平行轴定理 + 特征分解转为主轴四元数），生成 `RobotModelData<N>`（若 URDF 未提供 `<inertial>` 则安全置零）。
-   * `urdf_to_header` 可把导入结果导出为只依赖 `arm_ctrl/model_data.hpp` 的 C++ 头文件；下位机只链接 `arm_ctrl::core` 即可使用，运行时不再读取 URDF。
+   * `urdf_to_header` 可把导入结果导出为只依赖 `arm_ctrl/model/model_data.hpp` 的 C++ 头文件；下位机只链接 `arm_ctrl::core` 即可使用，运行时不再读取 URDF。
 2. **双臂仿真与控制（`arm_demo`）**
    * [src/school_arm.hpp](src/school_arm.hpp) 封装 MuJoCo 14 轴双臂状态读取（`q`、`dq`、`bias`、`massMatrix`、左右末端位姿）与位置/力矩双模式指令下发。
    * [src/main.cpp](src/main.cpp) 从 [models/school/school.urdf](models/school/school.urdf) 加载左臂 7 轴运动学模型，驱动左臂末端保持初始朝向在 YZ 平面做圆周运动（右臂保持零位）：
