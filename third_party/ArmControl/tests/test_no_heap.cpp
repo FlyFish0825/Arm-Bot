@@ -1,6 +1,7 @@
 // 全库组合零堆内存分配回归测试（仅 MinGW x64 下通过链接器 --wrap 钩子运行）：
 // 验证 RBDL + Ruckig + DAQP（含单/双/三臂及 6+7+8 混合 QP）在初始化完成后连续 1000 步不产生任何堆分配。
 #include "arm_ctrl/control/position_controller.hpp"
+#include "arm_ctrl/kinematics/differential_ik.hpp"
 #include "arm_ctrl/model/robot_model.hpp"
 #include "arm_ctrl/control/safety_velocity_qp.hpp"
 #include "serial_chain_fixture.hpp"
@@ -132,6 +133,7 @@ int main() {
     three_request.contacts[0].row[2 * kArmDof] = 1.0;
     three_request.arms[1].locked = true;
     MixedQP::Input mixed_input{};
+    JointVec dq_differential;
     for (int i = 0; i < 1000; ++i) {
         const auto step = trajectory.update(ref);
         const auto kin = robot.kinematics(ref.q);
@@ -140,6 +142,7 @@ int main() {
         const auto M = robot.massMatrix(kin);
         const Eigen::Vector3d p = kin.T_world_link[2].translation();
         const auto Jp = robot.pointJacobian(kin, 2, p);
+        const auto differential_status = differentialIK(robot, ref.q, J * ref.dq, dq_differential);
         for (auto& arm : request.arms) {
             arm.q = ref.q;
             arm.J = J;
@@ -159,6 +162,7 @@ int main() {
         const auto mixed_solution = mixed_qp.solve(mixed_input);
         if ((step != PositionStepStatus::Working && step != PositionStepStatus::Finished) ||
             !G.allFinite() || !M.allFinite() || !Jp.allFinite() ||
+            differential_status != DifferentialIKStatus::Solved || !dq_differential.allFinite() ||
             solution.status != VelocityQPStatus::Solved ||
             single_solution.status != VelocityQPStatus::Solved ||
             three_solution.status != VelocityQPStatus::Solved || !mixed_ready ||

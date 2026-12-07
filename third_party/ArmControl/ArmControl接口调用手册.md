@@ -626,6 +626,91 @@ target_world.linear() = orientation.normalized().toRotationMatrix();
 | 使用失败时的 `q_goal` 导致飞车 | 只处理 `Converged`；失败时保持上一拍目标或停机 |
 | 七轴臂单次 IK 返回 `Converged` 但关节超限 | 单初值接口不检查限位；换 `inverseKinematicsMultiStart` 或自行检查 |
 
+### 5.8 差分 IK｜从期望末端旋量到关节速度
+
+包含 `arm_ctrl/kinematics/differential_ik.hpp`。
+
+**作用**：给定参考关节角 `q_ref`、期望世界系工具旋量 `desired_twist_world`，可选目标位姿，一步求出本拍关节速度 `dq`。它不做迭代、不积分、不检查关节限位，适合 500 Hz/1 kHz 的导纳、视觉伺服和速度级控制。完整 IK 求“到哪”，差分 IK 求“下一拍怎么动”。
+
+#### 5.8.1 快速上手
+
+```cpp
+#include "arm_ctrl/kinematics/differential_ik.hpp"
+using namespace arm_ctrl;
+
+const auto kin = model.kinematics(q_ref);   // q_ref 是参考状态，不是实测角
+TwistVec v_cmd = admittance_twist;           // 世界系 [m/s; rad/s]
+JointVecFor<7> dq;
+
+const auto status = differentialIK(model, q_ref, v_cmd, dq);
+if (status == DifferentialIKStatus::Solved) {
+    // 需要限位/自碰撞时先过 MultiArmVelocityQP；不要直接积分未约束的 dq
+    q_ref += dq * dt;
+}
+```
+
+带目标位姿误差反馈：
+
+```cpp
+Pose target_world = ...;
+TwistVec pose_error;
+DifferentialIKParams params;
+params.pose_gain = 30.0;   // 1/s，0 表示只用速度前馈
+
+differentialIK(model, q_ref, v_cmd, target_world, dq, params, &pose_error);
+```
+
+#### 5.8.2 参数
+
+| 字段 | 默认值 | 含义 |
+| --- | ---: | --- |
+| `lambda` | `0.02` | DLS 阻尼 λ，无量纲，须 > 0。越大越稳、跟踪越软 |
+| `rot_weight` | `0.3` | 角速度行相对线速度行的权重 [m/rad]，须 > 0 |
+| `pose_gain` | `30.0` | 目标位姿误差反馈增益 [1/s]，须 >= 0；0 表示只用速度前馈 |
+
+#### 5.8.3 输入与输出
+
+| 参数 | 方向 | 含义 |
+| --- | --- | --- |
+| `model` | 输入 | 机械臂运动学模型 |
+| `q_ref` | 输入 | 参考关节角 [rad]，不是实测角 |
+| `desired_twist_world` | 输入 | 期望世界系工具旋量 `[vx vy vz wx wy wz]`，单位 m/s、rad/s |
+| `target_pose_world` | 输入（可选重载） | 目标世界系工具位姿；误差反馈加到速度前馈上 |
+| `dq_out` | 输出 | 关节速度 [rad/s]；入口清零，失败保持零，成功写解 |
+| `pose_error_out` | 输出（可选） | 未加权六维位姿误差 `[m; rad]`；入口清零，失败保持零 |
+
+内部计算只有一次参考点 FK、一次工具雅可比和一次 6×6 LDLT：`dq = Jᵀ(JJᵀ + λ²I)⁻¹(V_d + K_e·e)`。旋转行和旋转速度乘同一 `rot_weight`，保证平移/转动量纲一致。
+
+#### 5.8.4 状态码
+
+| 状态 | 含义 | 处理 |
+| --- | --- | --- |
+| `Solved` | 求解成功，`dq_out` 有效 | 可积分；需要安全约束时先过 QP |
+| `InvalidInput` | `q`/旋量/位姿含非有限值，或参数越界 | 检查输入；输出已清零 |
+| `NumericalFailure` | LDLT 分解失败或解非有限 | 保持上一拍安全状态或受控停止 |
+
+#### 5.8.5 与速度 QP 的关系
+
+`MultiArmVelocityQP` 的目标函数本身就是带约束的差分 IK：
+
+```text
+min ||J·dq − V_cmd||² + ε||dq||²
+s.t. 关节位置/速度/加速度约束 + 调用方线性约束（含自碰撞行）
+```
+
+所以需要关节限位、自碰撞或双臂协调时，不需要“先 differentialIK 再 QP”：直接把 `V_cmd` 填进 `ArmVelocityTaskFor::desired_twist` 调用 QP 即可。`differentialIK()` 适合不带约束的快速路径、诊断和预览。注意 QP 的 `ε` 是 `1e-4`，与 `lambda=0.02`（λ²=4e-4）不完全等价；两条路径的手感/奇异行为可能略有差异。
+
+#### 5.8.6 常见错误
+
+| 现象 | 原因与处理 |
+| --- | --- |
+| 参考轨迹回退/跳变 | 用实测 `q` 每拍重算差分 IK；应传持续积分的 `q_ref` |
+| 机械臂朝限位冲 | 差分 IK 不检查限位；必须过 QP 或调用方限幅 |
+| 近奇异时关节速度很大 | 增大 `lambda`，或改用带约束 QP；不要直接下发未约束速度 |
+| 目标很近但速度很猛 | `pose_gain` 过大；降低增益或在 QP 中限速 |
+| 失败后仍沿用上一拍速度 | 本接口失败时 `dq_out` 已清零；调用方仍须检查状态 |
+| 姿态误差在 180° 附近方向不连续 | 轴角表示在 π 附近轴不唯一；避免直接跨 π 反馈，或分段规划 |
+
 ## 6. PositionControllerFor\<N\>｜生成下一拍关节参考
 
 包含 `arm_ctrl/control/position_controller.hpp`。

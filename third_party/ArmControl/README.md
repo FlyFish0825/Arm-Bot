@@ -7,6 +7,7 @@ ArmControl 是独立构建的 C++17 机械臂算法库。库提供单臂模型�
 | --- | --- |
 | [RobotModel](include/arm_ctrl/model/robot_model.hpp) | 使用 RBDL 计算世界系位姿、工具与连杆点雅可比、重力和刚体逆动力学 |
 | [inverse_kinematics](include/arm_ctrl/kinematics/inverse_kinematics.hpp) | 从世界系工具位姿求关节角，提供单初值和多初值 DLS |
+| [differential_ik](include/arm_ctrl/kinematics/differential_ik.hpp) | 由参考关节角与期望末端旋量计算关节速度，可选目标位姿误差反馈；用于高频导纳、视觉伺服与速度级控制 |
 | [PositionController](include/arm_ctrl/control/position_controller.hpp) | 使用 Ruckig 生成受速度、加速度和 jerk 限制的关节参考 |
 | [MultiArmVelocityQP](include/arm_ctrl/control/safety_velocity_qp.hpp) | 使用 DAQP 求解单臂或多臂的关节速度，接收调用方生成的约束 |
 | [AdmittanceController](include/arm_ctrl/control/admittance_controller.hpp) | 6 维各向异性导纳（逐方向 M/D/K、速度/漂移限幅、冻结恢复），输出目标工具位姿与旋量 |
@@ -17,6 +18,8 @@ ArmControl 是独立构建的 C++17 机械臂算法库。库提供单臂模型�
 当前模型支持固定底座的转轴串联臂，关节数由调用方的模板参数提供。UR5e 是六轴默认预设。七轴、八轴等其他构型用 `ArmParamsFor<N>` 提供各轴的零位变换、转轴、惯性和限位，再构造 `RobotModelFor<N>`。
 
 每条臂使用自己的 `RobotModelFor<N>` 和 `PositionControllerFor<N>`。同轴数的多臂调用 `MultiArmVelocityQP<臂数, 约束容量, 每臂轴数>`。不同轴数的手臂可一起调用 `JointGroupVelocityQP<约束容量, 各臂轴数...>`。例如 `JointGroupVelocityQP<32, 6, 7, 8>` 会为三条臂求 21 个关节速度。定长接口和工作区按声明的布局准备。原来的六轴名字可继续使用。公开方法、参数和用法见 [接口调用手册](ArmControl接口调用手册.md)。
+
+`differentialIK()` 是速度级接口：每拍一次 FK + 工具雅可比 + 6×6 阻尼最小二乘，不积分、不检查限位；参考状态推进和安全约束由调用方（如 `MultiArmVelocityQP`）负责。
 
 导纳控制器的 `update()` 和 `velocity()` 使用同一世界系旋量。线速度取限幅后的目标位置增量除以周期，角速度取前后两拍目标姿态的最短相对旋转向量除以周期。持续沿同一方向顶住行程边界时，该方向的目标速度降为零；沿边界滑动和反向离开仍然有效。控制周期应足够短，使每拍转角小于 π。在线缩小行程至当前漂移以内时，下一次积分会把目标直接裁回新边界，输出旋量反映此次实际位姿变化。
 
