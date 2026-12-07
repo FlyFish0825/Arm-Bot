@@ -8,6 +8,7 @@
 #include <mujoco/mujoco.h>
 
 #include <cstddef>
+#include <limits>
 #include <optional>
 #include <string>
 #include <vector>
@@ -32,6 +33,9 @@ struct Stats {
     self_collision::MinDistance last_min;  // 最近一拍的最小距离胶囊对。
     self_collision::MinDistance run_min;   // 全程最小距离胶囊对。
     std::string run_min_pair;              // 全程最小距离对应的刚体对名称。
+    double arm_contact_distance = std::numeric_limits<double>::infinity();  // 非相邻臂段最近的 MuJoCo 接触距离 [m]。
+    int arm_contact_a = -1;  // 非相邻接触体 A 的监控组下标，-1 表示无接触。
+    int arm_contact_b = -1;  // 非相邻接触体 B 的监控组下标，-1 表示无接触。
 };
 
 // 学校双臂胶囊自碰撞监控器：单实例、非线程安全。
@@ -45,10 +49,11 @@ public:
     // 输出：无；缺少必要刚体或可用刚体不足时保持未就绪并输出警告。
     void build(const mjModel& model);
 
-    // 功能：按当前仿真状态更新全部胶囊对距离与耗时统计；未构建时先自动 build。
-    // 输入：arm - 已完成前向计算的仿真对象（读取 mjData 中刚体世界位姿与步长）。
+    // 功能：按当前仿真状态更新全部胶囊对距离；未构建时先自动 build。
+    // 输入：arm - 已完成前向计算的仿真对象（读取 mjData 中刚体世界位姿与步长）；
+    //       record_step - 默认统计控制步，暂停摆姿或回看历史时传 false，只刷新当前距离与着色。
     // 输出：无（统计结果通过 stats() 查询）。
-    void update(const school::SchoolArm& arm);
+    void update(const school::SchoolArm& arm, bool record_step = true);
 
     // 功能：向渲染场景叠加全部胶囊（按各自最近距离着色），并向 HUD 追加自碰撞状态文本。
     // 输入：
@@ -65,6 +70,11 @@ public:
     std::size_t capsuleCount() const;
     // 功能：返回有效胶囊对数量。
     std::size_t pairCount() const;
+    // 功能：读取当前拟合与世界系胶囊，供诊断或模型验证使用。
+    // 输入：无。输出：监控器拥有的只读几何视图；尚未构建时返回空指针。
+    const self_collision::Monitor* capsuleGeometry() const {
+        return monitor_ ? &*monitor_ : nullptr;
+    }
     // 功能：返回运行统计的只读引用。
     const Stats& stats() const { return stats_; }
     // 功能：返回最近一拍最小距离对应的“刚体A <-> 刚体B”文本（无有效对时返回 "-"）。
@@ -74,6 +84,7 @@ private:
     bool ready_ = false;                              // 几何与监控器是否已构建。
     std::optional<self_collision::Monitor> monitor_;  // 胶囊距离监控器。
     std::vector<int> mujoco_body_;                    // 各监控刚体对应的 MuJoCo body id；静态组为 -1。
+    std::vector<int> arm_group_;                      // MuJoCo body id 对应的运动臂段监控组，-1 表示其它部件。
     Stats stats_;                                     // 运行统计。
 };
 

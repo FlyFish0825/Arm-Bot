@@ -1,6 +1,7 @@
 // 学校双臂自碰撞胶囊监控模块实现：网格提取、胶囊包络拟合、逐拍距离统计与视图叠加。
 #include "collision/school_collision.hpp"
 
+#include "collision/school_capsule_profile.hpp"
 #include "school_arm.hpp"
 
 #include <Eigen/Core>
@@ -12,6 +13,7 @@
 #include <cstdio>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -29,6 +31,29 @@ constexpr std::array<const char*, 17> kLinkBodies{
 
 // 静态部件位于世界刚体；body_plate 同时含底盘机柜与中央躯干，仅提取机柜顶面以上的躯干。
 constexpr std::array<const char*, 3> kStaticMeshes{"arm_left_base", "arm_right_base", "body_plate"};
+
+// 功能：读取学校两臂本体的分段胶囊，区分第七连杆本体与装在同一刚体上的末端工具。
+// 输入：body、mesh - 本体名称和网格名称，左右臂 STL 使用相同的连杆局部尺寸。
+// 输出：按连杆局部坐标返回圆柱轴线两端点和半径 [m]；其它几何返回空列表，沿用自动拟合。
+std::vector<self_collision::Capsule> armCapsules(std::string_view body, std::string_view mesh) {
+    const bool left = body.size() == 14 && body.substr(0, 13) == "left_arm_link" &&
+                      mesh.size() == 14 && mesh.substr(0, 13) == "arm_left_link";
+    const bool right = body.size() == 15 && body.substr(0, 14) == "right_arm_link" &&
+                       mesh.size() == 15 && mesh.substr(0, 14) == "arm_right_link";
+    if ((!left && !right) || body.back() != mesh.back() || body.back() < '1' || body.back() > '7') {
+        return {};
+    }
+    const int link = body.back() - '0';  // 本体对应第 1–7 号运动连杆。
+    std::vector<self_collision::Capsule> result;
+    for (const auto& piece : detail::kArmCapsules) {
+        if (piece.link == link) {
+            constexpr double mm_to_m = 0.001;  // 将模型表中的毫米转换为仿真米制。
+            result.push_back({mm_to_m * Eigen::Vector3d(piece.start.data()),
+                              mm_to_m * Eigen::Vector3d(piece.end.data()), mm_to_m * piece.radius});
+        }
+    }
+    return result;
+}
 
 // 单个几何体的表面拓扑，顶点使用所属刚体的局部坐标；只在初始化拟合时持有。
 struct Surface {
@@ -254,10 +279,18 @@ void Monitor::build(const mjModel& model) {
             if (model.geom_bodyid[geom] != group.body_id) {
                 continue;
             }
+            const char* mesh_name = model.geom_type[geom] == mjGEOM_MESH
+                ? mj_id2name(&model, mjOBJ_MESH, model.geom_dataid[geom]) : nullptr;
             if (!group.meshes.empty()) {
-                const char* name = model.geom_type[geom] == mjGEOM_MESH
-                    ? mj_id2name(&model, mjOBJ_MESH, model.geom_dataid[geom]) : nullptr;
-                if (!name || std::find(group.meshes.begin(), group.meshes.end(), name) == group.meshes.end()) {
+                if (!mesh_name || std::find(group.meshes.begin(), group.meshes.end(), mesh_name) == group.meshes.end()) {
+                    continue;
+                }
+            }
+            if (mesh_name) {
+                const auto pieces = armCapsules(group.name, mesh_name);
+                if (!pieces.empty()) {
+                    capsules.insert(capsules.end(), pieces.begin(), pieces.end());
+                    point_count += model.mesh_vertnum[model.geom_dataid[geom]];
                     continue;
                 }
             }
@@ -292,79 +325,53 @@ void Monitor::build(const mjModel& model) {
         return;
     }
 
-    // 排除对：
-    //   1. 双方都相对世界固定（焊死/静态）的刚体：距离恒定，无监控意义；
-    //   2. MuJoCo 父子刚体（关节直接相连）之间必然相互包裹的胶囊对；静态机身部件按实际安装关系筛选；
-    //   3. 同一条臂上关节序号差 ≤3 的连杆对：中间隔着多个关节，胶囊包络在关节附近的必然重叠
-    //      会掩盖真实接近（工程惯例）；重点监控跨臂与臂-机身对。
-    struct ArmLinkId {
-        int side = -1;  // 0=左臂，1=右臂，-1=非臂连杆。
-        int index = 0;  // 关节序号 1..7。
-    };
-    const auto parseArmLink = [](const std::string& name) {
-        ArmLinkId id;
-        const char* left = "left_arm_link";
-        const char* right = "right_arm_link";
-        if (name.rfind(left, 0) == 0) {
-            id.side = 0;
-        } else if (name.rfind(right, 0) == 0) {
-            id.side = 1;
-        } else {
-            return id;
-        }
-        id.index = name.back() - '0';
-        return id;
-    };
-    // 肩部安装座属于静态机身，与同侧 1、2 号连杆在关节处结构上必然贴合，按相邻杆处理。
-    const auto parseArmBase = [](const std::string& name) {
-        if (name == "arm_left_base") {
-            return 0;
-        }
-        if (name == "arm_right_base") {
-            return 1;
-        }
-        return -1;
+    // 固定体之间的距离恒定。直接连接的两段通过关节运动范围管理，其余同臂、跨臂和臂与机身组合均参与检查。
+    // 功能：识别折叠到 MuJoCo 世界刚体的肩座与同侧第一运动连杆。
+    // 输入：base、link - 两个监控组名称；输出：若两组由第一转动关节直接连接则返回 true。
+    const auto isBaseNeighbor = [](const std::string& base, const std::string& link) {
+        return (base == "arm_left_base" && link == "left_arm_link1") ||
+               (base == "arm_right_base" && link == "right_arm_link1");
     };
     std::vector<std::pair<int, int>> excluded;
-    const auto mjId = [&](std::size_t index) {
-        return body_ids[index] < 0 ? 0 : body_ids[index];
-    };
     for (std::size_t i = 0; i < bodies.size(); ++i) {
         for (std::size_t j = i + 1; j < bodies.size(); ++j) {
             if (fixed[i] && fixed[j]) {
                 excluded.emplace_back(static_cast<int>(i), static_cast<int>(j));
                 continue;
             }
-            const int id_i = mjId(i);
-            const int id_j = mjId(j);
+            const int id_i = body_ids[i];  // 静态网格组标记为 -1。
+            const int id_j = body_ids[j];
             const bool tree_adjacent =
                 id_i > 0 && id_j > 0 && (model.body_parentid[id_i] == id_j || model.body_parentid[id_j] == id_i);
-            const ArmLinkId arm_i = parseArmLink(bodies[i].name);
-            const ArmLinkId arm_j = parseArmLink(bodies[j].name);
-            const int index_delta = arm_i.index > arm_j.index ? arm_i.index - arm_j.index
-                                                              : arm_j.index - arm_i.index;
-            const bool same_arm_neighbor =
-                arm_i.side >= 0 && arm_i.side == arm_j.side && index_delta <= 3;
-            const int base_i = parseArmBase(bodies[i].name);
-            const int base_j = parseArmBase(bodies[j].name);
-            const bool base_neighbor = (base_i >= 0 && arm_j.side == base_i && arm_j.index <= 2) ||
-                                       (base_j >= 0 && arm_i.side == base_j && arm_i.index <= 2);
-            if (tree_adjacent || same_arm_neighbor || base_neighbor) {
+            const bool base_neighbor = isBaseNeighbor(bodies[i].name, bodies[j].name) ||
+                                       isBaseNeighbor(bodies[j].name, bodies[i].name);
+            if (tree_adjacent || base_neighbor) {
                 excluded.emplace_back(static_cast<int>(i), static_cast<int>(j));
             }
         }
     }
 
     self_collision::Monitor monitor(bodies, std::move(excluded));
-    std::printf("[胶囊包络] 刚体 %zu 个，胶囊 %zu 个，有效胶囊对 %zu 对（已排除同刚体与父子连杆）\n",
+    std::printf("[胶囊包络] 刚体 %zu 个，胶囊 %zu 个，有效胶囊对 %zu 对（排除同刚体、固定组合与直接相邻段）\n",
                 monitor.bodies().size(), monitor.worldCapsules().size(), monitor.pairCount());
 
+    arm_group_.assign(model.nbody, -1);
+    for (std::size_t i = 0; i < bodies.size(); ++i) {
+        const int id = body_ids[i];
+        const auto& name = bodies[i].name;
+        if (id > 0 && (name.rfind("left_arm_link", 0) == 0 || name.rfind("right_arm_link", 0) == 0)) {
+            arm_group_[id] = static_cast<int>(i);
+        }
+    }
     mujoco_body_ = std::move(body_ids);
     monitor_.emplace(std::move(monitor));
     ready_ = true;
 }
 
-void Monitor::update(const school::SchoolArm& arm) {
+// 功能：用当前刚体世界位姿更新胶囊距离，并按需计入控制步统计。
+// 输入：arm - 已完成前向计算的双臂对象；record_step - 是否将本次更新计入运行统计。
+// 输出：刷新最近距离与着色；构建失败时直接返回。
+void Monitor::update(const school::SchoolArm& arm, bool record_step) {
     if (!ready_) {
         build(*arm.model());
     }
@@ -387,11 +394,36 @@ void Monitor::update(const school::SchoolArm& arm) {
     }
 
     const auto stats = monitor_->update(poses);
+    stats_.last_min = stats.min;
+    stats_.last_us = stats.update_us;
+
+    // 薄胶囊用于提前预警。若两个不直接相连的臂段已经产生物理接触，同时报告 MuJoCo 接触。
+    const mjModel& model = *arm.model();
+    stats_.arm_contact_distance = std::numeric_limits<double>::infinity();
+    stats_.arm_contact_a = -1;
+    stats_.arm_contact_b = -1;
+    for (int i = 0; i < data.ncon; ++i) {
+        const auto& contact = data.contact[i];
+        if (contact.geom[0] < 0 || contact.geom[1] < 0 || contact.dist > 0 ||
+            contact.dist >= stats_.arm_contact_distance) {
+            continue;
+        }
+        const int a = model.geom_bodyid[contact.geom[0]];  // 接触几何体所属 MuJoCo 刚体。
+        const int b = model.geom_bodyid[contact.geom[1]];
+        if (arm_group_[a] < 0 || arm_group_[b] < 0 || a == b ||
+            model.body_parentid[a] == b || model.body_parentid[b] == a) {
+            continue;
+        }
+        stats_.arm_contact_distance = contact.dist;
+        stats_.arm_contact_a = arm_group_[a];
+        stats_.arm_contact_b = arm_group_[b];
+    }
+    if (!record_step) {
+        return;
+    }
     ++stats_.ticks;
     stats_.total_us += stats.update_us;
     stats_.max_us = std::max(stats_.max_us, stats.update_us);
-    stats_.last_min = stats.min;
-    stats_.last_us = stats.update_us;
 
     if (stats.min.capsule_a >= 0 && stats.min.distance < stats_.run_min.distance) {
         stats_.run_min = stats.min;
@@ -408,9 +440,11 @@ void Monitor::overlay(mjvScene& scene, std::string& hud) const {
     }
     const auto& capsules = monitor_->worldCapsules();
     const auto& distances = monitor_->capsuleDistance();
+    const auto& owners = monitor_->capsuleBody();  // 当前每个胶囊所属监控组下标。
     for (std::size_t i = 0; i < capsules.size(); ++i) {
         float rgba[4];
-        capsuleColor(distances[i], rgba);
+        const bool touching = owners[i] == stats_.arm_contact_a || owners[i] == stats_.arm_contact_b;
+        capsuleColor(touching ? stats_.arm_contact_distance : distances[i], rgba);
         appendCapsuleGeom(scene, capsules[i], rgba);
     }
 
@@ -422,6 +456,13 @@ void Monitor::overlay(mjvScene& scene, std::string& hud) const {
         std::snprintf(line, sizeof(line), "self-collision: no active capsule pairs");
     }
     hud += line;
+    if (stats_.arm_contact_a >= 0) {
+        const auto& groups = monitor_->bodies();
+        std::snprintf(line, sizeof(line), "\nMuJoCo arm contact %.1f mm (%s <-> %s)",
+                      1000.0 * stats_.arm_contact_distance,
+                      groups[stats_.arm_contact_a].name.c_str(), groups[stats_.arm_contact_b].name.c_str());
+        hud += line;
+    }
     std::snprintf(line, sizeof(line),
                   "\ncapsules %zu | pairs %zu | tick %.1f us | max %.1f us | threshold %.0f/%.0f mm",
                   capsules.size(), monitor_->pairCount(), stats_.last_us, stats_.max_us,
