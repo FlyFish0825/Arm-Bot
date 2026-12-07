@@ -163,33 +163,39 @@ void stepTorqueControl(school::SchoolArm& arm, const arm_ctrl::Pose& target, Lef
 school_collision::Monitor g_monitor;
 
 // 功能：渲染叠加回调：绘制胶囊包络与自碰撞状态文本（由 school_collision 模块提供）。
-// 输入：arm（未使用）、scene - 当前渲染场景、hud - 追加到左上角状态栏的文本。
+// 输入：arm - 当前双臂姿态；scene - 渲染场景；hud - 状态文字；refresh - 是否刷新暂停姿态的距离。
 // 输出：无。
-void overlayCapsules(const school::SchoolArm&, mjvScene& scene, std::string& hud) {
+void overlayCapsules(const school::SchoolArm& arm, mjvScene& scene, std::string& hud, bool refresh) {
+    if (refresh) {
+        g_monitor.update(arm, false);
+    }
     g_monitor.overlay(scene, hud);
 }
 
 // 功能：Viewer 每个仿真步调用一次的控制回调函数；前 7 轴控制左臂画圆，后 7 轴保持 home 目标。
 // 输入：
 //   arm  - 双臂 MuJoCo 仿真封装；
-//   mode - 当前在界面中选择的控制模式（Position 或 Torque）。
+//   mode - 当前的位置、力矩或手动控制模式；
+//   restart - 界面改变姿态、历史状态或控制模式后，是否重新对齐控制参考。
 // 输出：无返回值（推进仿真一步并更新一次自碰撞监控）。
-void control(school::SchoolArm& arm, Mode mode) {
+void control(school::SchoolArm& arm, Mode mode, bool restart) {
     const auto& home = leftModel().home();
     static ControlState state{home, home};
     const double time = arm.time();
-    if (time == 0.0) {
-        // 仿真复位（按键 R）后重置内部参考与暖启动缓存。
+    if (restart || time == 0.0) {
+        // 从界面载入的当前姿态建立控制起点，避免沿用调整前的关节参考。
         state.position_active = false;
-        state.last_torque_ik_solution = home;
+        state.last_torque_ik_solution = arm.q().head<7>();
     }
 
-    const auto reference = circleReference(time);
-    if (mode == Mode::Position) {
-        stepPositionControl(arm, reference, state);
+    if (mode == Mode::Manual) {
+        // 保留 Control 面板写入的执行器指令，直接推进一个物理步。
+        arm.step();
+    } else if (mode == Mode::Position) {
+        stepPositionControl(arm, circleReference(time), state);
     } else {
         state.position_active = false;
-        stepTorqueControl(arm, reference.pose, state.last_torque_ik_solution);
+        stepTorqueControl(arm, circleReference(time).pose, state.last_torque_ik_solution);
     }
 
     // 每拍同步更新胶囊自碰撞监控：首次调用时从模型构建包络，之后只做距离计算。
@@ -199,7 +205,7 @@ void control(school::SchoolArm& arm, Mode mode) {
 }  // namespace
 
 // 功能：程序主入口，委托给可视化外框启动仿真与控制循环。
-// 输入：argc/argv - 命令行参数（可选指定 scene.xml 路径及 --info / --preview out.ppm）。
+// 输入：argc/argv - 命令行参数，可选指定场景路径和 --info / --preview out.ppm / --simple。
 // 输出：进程退出码（0 为正常退出，1 为异常失败）。
 int main(int argc, char** argv) {
     return showSchool(argc, argv, control, overlayCapsules);
