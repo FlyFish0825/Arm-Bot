@@ -173,5 +173,76 @@ int main() {
             "negative pose gain was not rejected");
     require(dq_bad.norm() == 0.0, "negative pose gain did not zero dq");
 
+    // 7. 零空间姿态项：只改变零空间分量，工具旋量应与无姿态项时基本一致。
+    DifferentialIKParams posture_params;
+    posture_params.lambda = 1e-3;
+    posture_params.rot_weight = 1.0;
+    posture_params.pose_gain = 0.0;
+    DifferentialIKPostureFor<7> posture;
+    posture.target = home + SevenVec::Constant(0.3);
+    posture.gain = 2.0;
+    DifferentialIKDiagnostics posture_diag;
+    SevenVec dq_posture;
+    SevenVec dq_plain;
+    require(differentialIK(seven, home, desired, dq_posture, posture_params, nullptr, posture,
+                           &posture_diag) == DifferentialIKStatus::Solved,
+            "nullspace posture solve failed");
+    require(posture_diag.posture_active, "posture term was not reported as active");
+    require(differentialIK(seven, home, desired, dq_plain, posture_params) == DifferentialIKStatus::Solved,
+            "plain solve for posture comparison failed");
+    require((dq_posture - dq_plain).norm() > 1e-3, "nullspace posture had no effect on dq");
+    const auto home_jacobian = seven.toolJacobian(seven.kinematics(home));
+    const TwistVec twist_posture = home_jacobian * dq_posture;
+    const TwistVec twist_plain = home_jacobian * dq_plain;
+    require((twist_posture - twist_plain).norm() < 1e-3,
+            "nullspace posture changed the tool twist");
+
+    // 8. 姿态项未启用时不生效；非法姿态增益被拒绝并清零诊断输出。
+    DifferentialIKPostureFor<7> posture_off = posture;
+    posture_off.gain = 0.0;
+    DifferentialIKDiagnostics off_diag;
+    SevenVec dq_off;
+    require(differentialIK(seven, home, desired, dq_off, posture_params, nullptr, posture_off,
+                           &off_diag) == DifferentialIKStatus::Solved,
+            "posture-disabled solve failed");
+    require(!off_diag.posture_active, "posture term was reported active while disabled");
+    require((dq_off - dq_plain).norm() < 1e-9, "disabled posture term still changed dq");
+
+    DifferentialIKPostureFor<7> bad_posture = posture;
+    bad_posture.gain = -1.0;
+    DifferentialIKDiagnostics bad_diag;
+    bad_diag.sigma_min = 1.0;
+    bad_diag.near_singular = true;
+    bad_diag.posture_active = true;
+    dq_bad.setConstant(1.0);
+    require(differentialIK(seven, home, desired, dq_bad, posture_params, nullptr, bad_posture,
+                           &bad_diag) == DifferentialIKStatus::InvalidInput,
+            "negative posture gain was not rejected");
+    require(dq_bad.norm() == 0.0, "negative posture gain did not zero dq");
+    require(bad_diag.sigma_min == 0.0 && !bad_diag.near_singular && !bad_diag.posture_active,
+            "InvalidInput did not clear the diagnostics output");
+
+    // 9. 奇异诊断：正常构型给出正的 sigma_min 且不报近奇异，腕部奇异构型应被标记。
+    //    合成 7 轴链在该位形的最小奇异值约 1.4e-2，UR5e 腕部奇异构型约 3e-9，阈值取两者之间。
+    DifferentialIKParams diag_params;
+    diag_params.compute_sigma_min = true;
+    diag_params.sigma_threshold = 1e-3;
+    DifferentialIKDiagnostics normal_diag;
+    SevenVec dq_diag;
+    require(differentialIK(seven, q, desired, dq_diag, diag_params, nullptr, {}, &normal_diag) ==
+                DifferentialIKStatus::Solved,
+            "diagnostic solve failed");
+    require(normal_diag.sigma_min > 0.0, "sigma_min was not computed");
+    require(!normal_diag.near_singular, "a well-conditioned pose was reported near singular");
+
+    DifferentialIKDiagnostics singular_diag;
+    JointVec dq_diag_singular;
+    require(differentialIK(six, singular, singular_twist, dq_diag_singular, diag_params, nullptr,
+                           {}, &singular_diag) == DifferentialIKStatus::Solved,
+            "singular diagnostic solve failed");
+    require(singular_diag.sigma_min < normal_diag.sigma_min,
+            "the singular pose did not show a smaller sigma_min");
+    require(singular_diag.near_singular, "the wrist singularity was not detected");
+
     return 0;
 }
