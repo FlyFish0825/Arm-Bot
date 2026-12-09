@@ -101,8 +101,8 @@ BoxQPIKStatus BoxQPIKFor<JointCount>::solve(const RobotModelFor<JointCount>& mod
         Vector delta = Vector::Zero();  // 本步关节增量 [rad]。
         int solver_code = 0;            // DAQP 原始退出码（诊断用）。
         const auto status = workspace_.solve(delta.data(), solver_code);
-        if (status != detail::IkQpSolveStatus::Optimal) {
-            return status == detail::IkQpSolveStatus::Infeasible ? BoxQPIKStatus::QpInfeasible
+        if (status != detail::DaqpSolveStatus::Optimal) {
+            return status == detail::DaqpSolveStatus::Infeasible ? BoxQPIKStatus::QpInfeasible
                                                                  : BoxQPIKStatus::QpFailure;
         }
         if (!delta.allFinite()) {

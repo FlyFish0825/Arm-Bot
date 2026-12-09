@@ -149,10 +149,12 @@ auto VelocityQPForLayout<Layout, MaxContacts>::solveImpl(const Input& input, boo
         }
     }
 
-    // 3. 执行 DAQP 求解，若求解器未返回 Solved 则直接透传失败状态。
+    // 3. 执行 DAQP 求解，把底层状态映射为本模块的 VelocityQPStatus；未求得最优解则直接透传失败状态。
     JointVecFor<kVariables> candidate = JointVecFor<kVariables>::Zero();
-    result.status = workspace_.solve(candidate.data(), result.solver_code);
-    if (result.status != VelocityQPStatus::Solved) {
+    const auto solver_status = workspace_.solve(candidate.data(), result.solver_code);
+    if (solver_status != DaqpSolveStatus::Optimal) {
+        result.status = solver_status == DaqpSolveStatus::Infeasible ? VelocityQPStatus::Infeasible
+                                                                     : VelocityQPStatus::SolverFailure;
         return result;
     }
 

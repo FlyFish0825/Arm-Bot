@@ -7,11 +7,11 @@
 #pragma once
 
 #include "arm_ctrl/ctrl_types.hpp"
+#include "arm_ctrl/detail/daqp_workspace.hpp"
 #include "arm_ctrl/kinematics/inverse_kinematics.hpp"  // 复用 detail 位姿误差加权与时间预算工具
 #include "arm_ctrl/model/robot_model.hpp"
 
 #include <array>
-#include <memory>
 
 namespace arm_ctrl {
 
@@ -42,56 +42,6 @@ struct BoxQPIKParamsFor {
 
 // 默认六轴机械臂的 QP-IK 参数类型别名。
 using BoxQPIKParams = BoxQPIKParamsFor<kArmDof>;
-
-namespace detail {
-
-// 传递给 DAQP 后端初始化工作区的原始问题缓冲区指针集（不持有内存所有权）。
-struct IkQpProblemBuffers {
-    int variables;   // 优化变量总数 n（即关节数）。
-    int rows;        // 附加一般线性不等式行数（QP-IK 只用变量上下界，恒为 0）。
-    double* H;       // 目标函数二次型海森矩阵指针（n x n 行主序）。
-    double* f;       // 目标函数一次项向量指针（长度为 n）。
-    double* A;       // 一般线性约束矩阵指针（rows 为 0 时 DAQP 不读取，仅要求指针有效）。
-    double* lower;   // 变量下界数组指针（长度为 variables）。
-    double* upper;   // 变量上界数组指针（长度为 variables）。
-    int* sense;      // 约束类型标志数组指针（长度为 variables，全 0 表示硬约束）。
-};
-
-// QP 单次求解的底层状态枚举（与具体业务模块解耦）。
-enum class IkQpSolveStatus {
-    Optimal,     // 求得最优解（含软约束最优）。
-    Infeasible,  // 约束冲突不可行。
-    Failure      // 求解器异常退出（迭代上限、循环、数值失败等）。
-};
-
-// QP-IK 专用 DAQP 工作区生命周期与求解封装（通过 PIMPL 隔离 DAQP C 头文件）。
-// 初始化后运行期无堆内存分配；非线程安全、不可拷贝。
-class IkQpWorkspace {
-public:
-    IkQpWorkspace();
-    ~IkQpWorkspace();
-    IkQpWorkspace(const IkQpWorkspace&) = delete;
-    IkQpWorkspace& operator=(const IkQpWorkspace&) = delete;
-
-    // 功能：根据调用方持有的问题缓冲区内存创建并配置 DAQP 求解工作区。
-    // 输入：buffers - 指向宿主对象内部定长缓冲区的指针集合（须在求解器生命周期内保持有效）。
-    // 输出：无返回值；DAQP setup 失败时抛出 std::runtime_error。
-    void initialize(const IkQpProblemBuffers& buffers);
-
-    // 功能：刷新海森矩阵/一次项/边界数据并运行一次 DAQP 求解。
-    // 输入：无（从 initialize 绑定的宿主缓冲区读取最新数值）。
-    // 输出：
-    //   x           - 长度为 variables 的双精度数组指针，写入求得的最优增量；
-    //   solver_code - 写入 DAQP 原始退出码；
-    //   返回值      - 映射后的 IkQpSolveStatus。
-    IkQpSolveStatus solve(double* x, int& solver_code);
-
-private:
-    struct Impl;
-    std::unique_ptr<Impl> impl_;  // 隐藏 DAQPProblem 与 DAQPWorkspace C 结构体。
-};
-
-}  // namespace detail
 
 // 盒约束 QP 逆运动学求解器模板类（按轴数实例化）：
 // 构造时按关节数初始化 DAQP 工作区，之后可反复调用 solve() 做零堆分配求解。
@@ -145,7 +95,7 @@ private:
     std::array<double, JointCount> upper_{};  // 本步关节增量上界缓冲区 [rad]。
     std::array<int, JointCount> sense_{};     // 约束类型掩码缓冲区（全 0 为硬约束）。
     std::array<double, JointCount> a_placeholder_{};  // 一般约束矩阵占位缓冲区（rows = 0 时不被读取）。
-    detail::IkQpWorkspace workspace_;        // 底层 DAQP 工作区；须最后声明，确保先于缓冲区析构。
+    detail::DaqpWorkspace workspace_;        // 底层 DAQP 工作区；须最后声明，确保先于缓冲区析构。
 };
 
 // 默认六轴盒约束 QP 逆运动学求解器类型别名。

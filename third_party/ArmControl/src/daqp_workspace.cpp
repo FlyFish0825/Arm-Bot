@@ -1,18 +1,19 @@
-// QP-IK 的 DAQP 底层工作区封装实现：
-// 负责绑定问题矩阵/边界指针、初始化和释放 DAQP C 工作区，并在每次迭代以零堆分配方式更新求解。
-#include "arm_ctrl/kinematics/box_qp_ik.hpp"
+// DAQP 底层工作区共享封装实现：
+// 负责绑定问题矩阵/边界指针、初始化和释放 DAQP C 工作区，并在每次求解以零堆分配方式更新数据。
+#include "arm_ctrl/detail/daqp_workspace.hpp"
 
 #include <daqp/api.h>
 #include <daqp/utils.h>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 
 namespace arm_ctrl::detail {
 
 static_assert(std::is_same_v<c_float, double>, "This module uses the double-precision DAQP build");
 
-// IkQpWorkspace 私有实现结构体：持有 DAQP 问题描述符、工作区并在析构时安全释放。
-struct IkQpWorkspace::Impl {
+// DaqpWorkspace 私有实现结构体：持有 DAQP 问题描述符、工作区并在析构时安全释放。
+struct DaqpWorkspace::Impl {
     DAQPProblem problem{};       // DAQP 问题结构（记录维度与外部缓冲区指针）。
     DAQPWorkspace workspace{};   // DAQP 内部活动集迭代工作区。
     bool initialized = false;    // 是否已成功调用 setup_daqp（决定析构时是否需要释放）。
@@ -25,16 +26,26 @@ struct IkQpWorkspace::Impl {
     }
 };
 
-IkQpWorkspace::IkQpWorkspace() = default;
-IkQpWorkspace::~IkQpWorkspace() = default;
+DaqpWorkspace::DaqpWorkspace() = default;
+DaqpWorkspace::~DaqpWorkspace() = default;
 
-// 功能：绑定宿主缓冲区并一次性初始化 DAQP 工作区，详见 IkQpWorkspace::initialize 声明。
-void IkQpWorkspace::initialize(const IkQpProblemBuffers& buffers) {
+// 功能：返回 DAQP 内部使用的无穷大边界阈值常量（DAQP_INF）。
+double DaqpWorkspace::infinity() {
+    return DAQP_INF;
+}
+
+// 功能：返回 DAQP 软约束标识位掩码（DAQP_SOFT）。
+int DaqpWorkspace::softMask() {
+    return DAQP_SOFT;
+}
+
+// 功能：绑定宿主缓冲区并一次性初始化 DAQP 工作区，详见 DaqpWorkspace::initialize 声明。
+void DaqpWorkspace::initialize(const DaqpProblemBuffers& buffers) {
     auto impl = std::make_unique<Impl>();
     auto& problem = impl->problem;
-    problem.n = buffers.variables;                 // 优化变量维数（关节数）。
+    problem.n = buffers.variables;                 // 优化变量维数。
     problem.m = buffers.variables + buffers.rows;  // 总约束数（变量简单上下界 + 一般线性不等式行）。
-    problem.ms = buffers.variables;                // 简单边界约束个数（QP-IK 全部约束均为简单边界）。
+    problem.ms = buffers.variables;                // 简单边界约束个数（前 variables 行）。
     problem.H = buffers.H;
     problem.f = buffers.f;
     problem.A = buffers.A;
@@ -49,8 +60,8 @@ void IkQpWorkspace::initialize(const IkQpProblemBuffers& buffers) {
     impl_ = std::move(impl);
 }
 
-// 功能：增量刷新海森矩阵、一次项与边界，并调用 DAQP 求解，详见 IkQpWorkspace::solve 声明。
-IkQpSolveStatus IkQpWorkspace::solve(double* x, int& solver_code) {
+// 功能：增量刷新海森矩阵、线性项、约束矩阵与边界，并调用 DAQP 求解，详见 DaqpWorkspace::solve 声明。
+DaqpSolveStatus DaqpWorkspace::solve(double* x, int& solver_code) {
     // 1. 通知 DAQP 刷新因式分解与线性数据（Rinv/M/v/d/sense），无堆内存分配。
     constexpr int update = DAQP_UPDATE_Rinv | DAQP_UPDATE_M | DAQP_UPDATE_v |
                            DAQP_UPDATE_d | DAQP_UPDATE_sense;
@@ -62,15 +73,15 @@ IkQpSolveStatus IkQpWorkspace::solve(double* x, int& solver_code) {
         daqp_solve(&result, &impl_->workspace);
         solver_code = result.exitflag;
     }
-    // 3. 将 DAQP 原始退出码映射为与业务模块解耦的 IkQpSolveStatus。
+    // 3. 将 DAQP 原始退出码映射为与业务模块解耦的 DaqpSolveStatus。
     switch (solver_code) {
     case DAQP_EXIT_OPTIMAL:
     case DAQP_EXIT_SOFT_OPTIMAL:
-        return IkQpSolveStatus::Optimal;
+        return DaqpSolveStatus::Optimal;
     case DAQP_EXIT_INFEASIBLE:
-        return IkQpSolveStatus::Infeasible;
+        return DaqpSolveStatus::Infeasible;
     default:
-        return IkQpSolveStatus::Failure;
+        return DaqpSolveStatus::Failure;
     }
 }
 

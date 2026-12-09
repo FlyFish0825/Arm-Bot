@@ -34,11 +34,10 @@ include(cmake/ArmControlDependencyTargets.cmake)
 add_library(arm_ctrl_core STATIC
     src/robot_model.cpp
     src/inverse_kinematics.cpp
-    src/box_qp_ik.cpp
+    src/daqp_workspace.cpp
     src/joint_demo.cpp
     src/position_controller.cpp
     src/cartesian_trajectory.cpp
-    src/safety_velocity_qp.cpp
     src/admittance_controller.cpp
 )
 add_library(arm_ctrl::core ALIAS arm_ctrl_core)

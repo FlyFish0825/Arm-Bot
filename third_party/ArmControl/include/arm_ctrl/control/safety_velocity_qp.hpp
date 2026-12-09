@@ -6,6 +6,7 @@
 
 #include "arm_ctrl/ctrl_types.hpp"
 #include "arm_ctrl/control/joint_motion_bounds.hpp"
+#include "arm_ctrl/detail/daqp_workspace.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -58,48 +59,6 @@ struct VelocityQPResultFor {
 };
 
 namespace detail {
-
-// 传递给 DAQP 后端初始化工作区的原始问题缓冲区指针集（不持有内存所有权）。
-struct DaqpProblemBuffers {
-    int variables;   // 优化变量总数 n（即总关节数）。
-    int rows;        // 附加一般线性不等式行数（即 MaxContacts）。
-    double* H;       // 目标函数二次型海森矩阵指针（n x n 行主序）。
-    double* f;       // 目标函数一次项向量指针（长度为 n）。
-    double* A;       // 一般线性约束矩阵指针（rows x n 行主序）。
-    double* lower;   // 变量与约束的统一下界数组指针（长度为 variables + rows）。
-    double* upper;   // 变量与约束的统一上界数组指针（长度为 variables + rows）。
-    int* sense;      // 约束类型标志数组指针（如软约束掩码，长度为 variables + rows）。
-};
-
-// DAQP 工作区生命周期与更新求解封装（通过 PIMPL 隔离 DAQP C 头文件）。
-// 初始化后运行期无堆内存分配；非线程安全。
-class DaqpWorkspace {
-public:
-    DaqpWorkspace();
-    ~DaqpWorkspace();
-
-    // 功能：返回 DAQP 定义的无穷大常量，用于标记无界约束。
-    static double infinity();
-    // 功能：返回 DAQP 软约束标志掩码（DAQP_SOFT）。
-    static int softMask();
-
-    // 功能：根据调用方持有的问题缓冲区内存创建并配置 DAQP 求解工作区。
-    // 输入：buffers - 指向宿主对象内部定长缓冲区的指针集合。
-    // 输出：无返回值；DAQP setup 失败时抛出 std::runtime_error。
-    void initialize(const DaqpProblemBuffers& buffers);
-
-    // 功能：刷新 Hessian/梯度/约束数据并运行一次 DAQP 求解。
-    // 输入：无（从 initialize 绑定的宿主缓冲区读取最新数值）。
-    // 输出：
-    //   dq          - 长度为 variables 的双精度数组指针，写入求得的原始关节速度；
-    //   solver_code - 写入 DAQP 原始退出码；
-    //   返回值      - 映射后的 VelocityQPStatus（Solved / Infeasible / SolverFailure）。
-    VelocityQPStatus solve(double* dq, int& solver_code);
-
-private:
-    struct Impl;
-    std::unique_ptr<Impl> impl_;  // 隐藏 DAQPProblem 与 DAQPWorkspace C 结构体。
-};
 
 // 同构多臂内存布局策略：ArmCount 条臂，每条臂均为 JointCount 轴。
 template <int ArmCount, int JointCount>
