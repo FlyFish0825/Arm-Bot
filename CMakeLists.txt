@@ -77,6 +77,8 @@ add_library(arm_hal STATIC
     src/hal/hal_types.cpp
     src/hal/can_transport.cpp
     src/hal/realman_joint_driver.cpp
+    src/hal/realtime_loop.cpp
+    src/hal/arm_hal.cpp
 )
 target_include_directories(arm_hal PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_features(arm_hal PUBLIC cxx_std_17)
@@ -85,6 +87,20 @@ if(MSVC)
     target_compile_options(arm_hal PRIVATE /W4 /utf-8)
 else()
     target_compile_options(arm_hal PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+# HAL 验证测试：在环回模拟总线上核对协议打包解析、单位换算与实时循环行为。
+add_executable(hal_test
+    tests/hal_test.cpp
+    tests/realman_loopback_transport.cpp
+)
+target_include_directories(hal_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+target_compile_features(hal_test PRIVATE cxx_std_17)
+target_link_libraries(hal_test PRIVATE arm_hal)
+if(MSVC)
+    target_compile_options(hal_test PRIVATE /W4 /utf-8)
+else()
+    target_compile_options(hal_test PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
 # 仿真 SDK 只在启用仿真目标时查找和复制。
