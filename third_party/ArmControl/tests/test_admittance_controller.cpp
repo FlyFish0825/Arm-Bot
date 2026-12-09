@@ -1,5 +1,5 @@
 // AdmittanceController 单元测试：参数校验、稳态/限幅/各向异性/转动导纳/冻结恢复/
-// 在线改参/零堆分配与单拍耗时统计。单位：长度 [m]、角度 [rad]、时间 [s]、耗时 [us]。
+// 虚拟状态回拉与滞后冻结/在线改参/零堆分配与单拍耗时统计。单位：长度 [m]、角度 [rad]、时间 [s]、耗时 [us]。
 // 判定：全部断言通过时返回 0，任一失败打印并返回 1。
 
 #include "arm_ctrl/control/admittance_controller.hpp"
@@ -594,6 +594,144 @@ void testClampUnderflow() {
     CHECK(std::abs(ratio_r - 1.0) < 1e-12);
 }
 
+// 功能：虚拟状态回拉：滞后超限时按回拉速度上限修正漂移，并清除继续远离可行参考的速度分量。
+// 输入：无；单拍施加足够大的外力使平移滞后超过阈值，可行参考固定为基准位姿。
+// 输出：无；CHECK 核对回拉量、速度清零、返回状态与滞后计时。
+void testPullbackTranslation() {
+    std::printf("[6b] 虚拟状态回拉（平移）\n");
+    AdmittanceParams p = makeParams(1.0, 0.0, 0.0);
+    p.max_vel_trans = 100.0;
+    p.pullback_gain = 8.0;         // 回拉增益 [1/s]
+    p.pullback_vel_trans = 0.05;   // 回拉速度上限 [m/s]
+    p.lag_freeze_trans = 0.02;     // 滞后阈值 [m]
+    p.lag_freeze_time_s = 0.0;     // 不冻结
+    AdmittanceController c(p);
+    const arm_ctrl::Pose base = makeBasePose();
+    CHECK(c.reset(base));
+
+    arm_ctrl::WrenchVec wrench = arm_ctrl::WrenchVec::Zero();
+    wrench[0] = 1e4;  // 单拍速度 20 m/s、位移 0.04 m，超过 0.02 m 滞后阈值
+    arm_ctrl::Pose target;
+    arm_ctrl::TwistVec twist;
+    CHECK(c.update(wrench, base, target, twist) == AdmittanceStatus::Pullback);
+    // 回拉量 = min(gain·lag, 上限)·dt = 0.05·0.002 = 1e-4 m。
+    CHECK(std::abs(c.displacement()[0] - (0.04 - 1e-4)) < 1e-12);
+    CHECK(std::abs(c.lagExceedTime() - p.dt_s) < 1e-12);
+    // 输出旋量如实反映本拍实际位移（含回拉修正）。
+    CHECK(std::abs(twist[0] - (0.04 - 1e-4) / p.dt_s) < 1e-9);
+    // 向外的速度分量已被清除：下一拍无外力时位移不再增长，只按回拉速度继续收敛。
+    const double after_first = c.displacement()[0];
+    CHECK(c.update(arm_ctrl::WrenchVec::Zero(), base, target, twist) == AdmittanceStatus::Pullback);
+    CHECK(std::abs(c.displacement()[0] - (after_first - 1e-4)) < 1e-12);
+
+    // 滞后回落到阈值以下后计时清零，且不再回拉。
+    CHECK(c.reset(base));
+    wrench[0] = 10.0;  // 单拍位移仅 4e-5 m，远小于阈值
+    CHECK(c.update(wrench, base, target, twist) == AdmittanceStatus::Ok);
+    CHECK(c.lagExceedTime() == 0.0);
+    CHECK(std::abs(c.displacement()[0] - 4e-5) < 1e-12);
+}
+
+// 功能：转动滞后同样按转动回拉速度上限修正，且不干扰平移。
+void testPullbackRotation() {
+    std::printf("[6c] 虚拟状态回拉（转动）\n");
+    AdmittanceParams p = makeParams(1.0, 0.0, 0.0);
+    p.M.tail<3>().setConstant(0.05);
+    p.max_vel_rot = 100.0;
+    p.pullback_gain = 8.0;
+    p.pullback_vel_rot = 0.2;      // 转动回拉速度上限 [rad/s]
+    p.lag_freeze_rot = 0.1;        // 转动滞后阈值 [rad]
+    p.lag_freeze_time_s = 0.0;
+    AdmittanceController c(p);
+    const arm_ctrl::Pose base = makeBasePose();
+    CHECK(c.reset(base));
+
+    arm_ctrl::WrenchVec wrench = arm_ctrl::WrenchVec::Zero();
+    wrench[5] = 2.0;  // 单拍角速度 0.08 rad/s、角位移 1.6e-4 rad
+    arm_ctrl::Pose target;
+    arm_ctrl::TwistVec twist;
+    // 可行参考绕 z 轴落后 0.3 rad：虚拟目标超前，滞后远超阈值。
+    arm_ctrl::Pose feasible = base;
+    feasible.linear() = Eigen::AngleAxisd(-0.3, Eigen::Vector3d::UnitZ()).toRotationMatrix() *
+                        base.linear();
+    CHECK(c.update(wrench, feasible, target, twist) == AdmittanceStatus::Pullback);
+    // 回拉量 = min(8·0.3, 0.2)·dt = 0.2·0.002 = 4e-4 rad，作用在转动向量 z 分量上。
+    CHECK(std::abs(c.displacement()[5] - (1.6e-4 - 4e-4)) < 1e-9);
+    CHECK(c.displacement().head<3>().isZero(0.0));  // 平移不受影响
+    // 向外的角速度分量已被清除：下一拍无外力时角位移只按回拉速度继续收敛。
+    const double after_first = c.displacement()[5];
+    CHECK(c.update(arm_ctrl::WrenchVec::Zero(), feasible, target, twist) == AdmittanceStatus::Pullback);
+    CHECK(std::abs(c.displacement()[5] - (after_first - 4e-4)) < 1e-9);
+}
+
+// 功能：滞后持续超限达到 lag_freeze_time_s 后冻结积分，冻结期间输出保持且旋量为零。
+void testPullbackFreeze() {
+    std::printf("[6d] 滞后持续超限冻结\n");
+    AdmittanceParams p = makeParams(1.0, 0.0, 0.0);
+    p.max_vel_trans = 100.0;
+    p.pullback_gain = 8.0;
+    p.pullback_vel_trans = 0.05;
+    p.lag_freeze_trans = 0.02;
+    p.lag_freeze_time_s = 0.5;
+    AdmittanceController c(p);
+    const arm_ctrl::Pose base = makeBasePose();
+    CHECK(c.reset(base));
+
+    arm_ctrl::WrenchVec wrench = arm_ctrl::WrenchVec::Zero();
+    wrench[0] = 1e4;
+    arm_ctrl::Pose target;
+    arm_ctrl::TwistVec twist;
+    bool frozen_seen = false;
+    int steps = 0;
+    for (; steps < 400 && !frozen_seen; ++steps) {
+        const auto status = c.update(wrench, base, target, twist);
+        if (status == AdmittanceStatus::Frozen) frozen_seen = true;
+    }
+    CHECK(frozen_seen);
+    CHECK(c.frozen());
+    CHECK(c.lagExceedTime() >= p.lag_freeze_time_s - 1e-9);
+    CHECK(steps >= 250 && steps <= 252);  // 0.5 s / 2 ms
+
+    // 冻结后不再积分：状态与输出保持不变、旋量为零。
+    const arm_ctrl::Vec6 x_frozen = c.displacement();
+    arm_ctrl::Pose again;
+    arm_ctrl::TwistVec twist_again;
+    CHECK(c.update(wrench, base, again, twist_again) == AdmittanceStatus::Frozen);
+    CHECK((c.displacement() - x_frozen).isZero(0.0));
+    CHECK(twist_again.isZero(0.0));
+    CHECK((again.matrix() - target.matrix()).norm() < 1e-12);
+
+    c.resume();
+    CHECK(!c.frozen());
+}
+
+// 功能：可行参考含非有限值时整拍拒绝，状态与输出保持上一拍。
+void testPullbackInvalidFeasible() {
+    std::printf("[6e] 非法可行参考\n");
+    AdmittanceParams p = makeParams(1.0, 0.0, 0.0);
+    p.pullback_gain = 8.0;
+    AdmittanceController c(p);
+    const arm_ctrl::Pose base = makeBasePose();
+    CHECK(c.reset(base));
+    arm_ctrl::WrenchVec wrench = arm_ctrl::WrenchVec::Zero();
+    wrench[0] = 10.0;
+    arm_ctrl::Pose target;
+    arm_ctrl::TwistVec twist;
+    CHECK(c.update(wrench, base, target, twist) == AdmittanceStatus::Ok);
+    const arm_ctrl::Vec6 x_prev = c.displacement();
+    const arm_ctrl::TwistVec v_prev = c.velocity();
+
+    arm_ctrl::Pose invalid = base;
+    invalid.translation().y() = std::numeric_limits<double>::quiet_NaN();
+    arm_ctrl::Pose keep = target;
+    arm_ctrl::TwistVec keep_twist = twist;
+    CHECK(c.update(wrench, invalid, keep, keep_twist) == AdmittanceStatus::InvalidInput);
+    CHECK(keep.matrix() == target.matrix());
+    CHECK(keep_twist == twist);
+    CHECK(c.displacement() == x_prev);
+    CHECK(c.velocity() == v_prev);
+}
+
 // 功能：热路径零堆分配（需以 -DEIGEN_RUNTIME_NO_MALLOC 编译）。
 void testNoHeap() {
 #ifdef EIGEN_RUNTIME_NO_MALLOC
@@ -657,6 +795,10 @@ int main() {
     testRotation();
     testRotationLeashAndTwist();
     testLeash();
+    testPullbackTranslation();
+    testPullbackRotation();
+    testPullbackFreeze();
+    testPullbackInvalidFeasible();
     testFreezeResume();
     testSetGains();
     testOverflowRecovery();

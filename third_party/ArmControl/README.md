@@ -7,10 +7,16 @@ ArmControl 是独立构建的 C++17 机械臂算法库。库提供单臂模型�
 | --- | --- |
 | [RobotModel](include/arm_ctrl/model/robot_model.hpp) | 使用 RBDL 计算世界系位姿、工具与连杆点雅可比、重力和刚体逆动力学 |
 | [inverse_kinematics](include/arm_ctrl/kinematics/inverse_kinematics.hpp) | 从世界系工具位姿求关节角，提供单初值和多初值 DLS |
+| [BoxQPIK](include/arm_ctrl/kinematics/box_qp_ik.hpp) | 单初值迭代 IK：每步用 DAQP 解「高斯-牛顿 + 盒约束 QP」，关节限位与信赖域为硬约束，解全程在限位内 |
+| [DifferentialIK](include/arm_ctrl/kinematics/differential_ik.hpp) | 速度级差分 IK：DLS 求关节速度、统一速度缩放、制动距离限速、零空间姿态项与奇异诊断 |
 | [PositionController](include/arm_ctrl/control/position_controller.hpp) | 使用 Ruckig 生成受速度、加速度和 jerk 限制的关节参考 |
+| [CartesianTrajectory](include/arm_ctrl/control/cartesian_trajectory.hpp) | 笛卡尔直线 + 姿态 slerp 轨迹（movep），时间缩放满足平移与转动全部运动约束 |
 | [MultiArmVelocityQP](include/arm_ctrl/control/safety_velocity_qp.hpp) | 使用 DAQP 求解单臂或多臂的关节速度，接收调用方生成的约束 |
-| [AdmittanceController](include/arm_ctrl/control/admittance_controller.hpp) | 6 维各向异性导纳（逐方向 M/D/K、速度/漂移限幅、冻结恢复），输出目标工具位姿与旋量 |
-| [ImpedanceController](include/arm_ctrl/control/impedance_controller.hpp) | 6 维各向异性阻抗（逐方向 K/D、重力/可插拔摩擦前馈（内置库仑+粘滞与 Stribeck，可自定义函数指针）、零空间姿态项、力矩限幅），输出关节力矩 |
+| [AdmittanceController](include/arm_ctrl/control/admittance_controller.hpp) | 6 维各向异性导纳（逐方向 M/D/K、速度/漂移限幅、冻结恢复、虚拟状态回拉与滞后冻结），输出目标工具位姿与旋量 |
+| [ImpedanceController](include/arm_ctrl/control/impedance_controller.hpp) | 6 维各向异性阻抗（逐方向 K/D、弹簧误差钳位、重力/可插拔摩擦前馈（内置库仑+粘滞、Stribeck 与平滑模型，可自定义函数指针）、零空间姿态项、力矩限幅），输出关节力矩 |
+| [ModeTransition](include/arm_ctrl/control/mode_transition.hpp) | 无扰模式切换：对最终下发力矩做 smoothstep 混合，支持安全打断 |
+| [ParameterRamp](include/arm_ctrl/control/parameter_ramp.hpp) | 参数在线斜坡：requested/applied 双值 + 每拍限变化率，含标量与向量版本 |
+| [TorqueRateLimiter](include/arm_ctrl/control/torque_rate_limiter.hpp) | 关节力矩变化率限制器，抑制摩擦补偿换向与模式切换引起的力矩阶跃 |
 | [joint_demo](include/arm_ctrl/demo/joint_demo.hpp) | J2 正弦参考与关节 PD 加重力补偿的演示辅助函数 |
 | [urdf_model](include/arm_ctrl/io/urdf_model.hpp)（可选） | 解析 URDF 串联链为 `RobotModelData<N>`，并可导出只依赖 core 头文件的 C++ 模型头文件 |
 
@@ -22,7 +28,11 @@ ArmControl 是独立构建的 C++17 机械臂算法库。库提供单臂模型�
 
 导纳采用半隐式欧拉积分。构造和 `setGains()` 均按轴检查 `K·dt²/M + 2D·dt/M < 4`，超过或等于边界时抛出 `std::invalid_argument`。允许 `D=0` 做无阻尼实验；需要自由响应衰减时可按所需阻尼比设置 `D = 2ζ√(MK)`，其中 ζ=1 为连续系统的临界阻尼，设置后仍须满足步长条件。
 
-阻抗摩擦补偿仅在 `friction_model` 和 `friction_user` 均非空时启用。启用库仑＋黏滞或 Stribeck 模型时，分别传入 `FrictionParamsFor<N>` 或 `StribeckParamsFor<N>` 对象的地址；对象由调用方持有，生命周期须覆盖控制器的使用。仅填写 `friction_default_params` 也需显式传递其地址才能启用。阻抗控制器在力矩限幅前检查合成结果；任何关节出现非有限值时返回 `InvalidInput`，整组输出保持调用前的值。
+导纳的虚拟状态回拉通过带 `feasible_pose` 的 `update()` 重载启用（`pullback_gain > 0`）。每拍比较虚拟目标与可实现参考（如 `FK(q_ref)` 或安全 QP 修正后的位姿）的滞后：滞后超过 `lag_freeze_trans` / `lag_freeze_rot` 时按 `pullback_gain` 与回拉速度上限把虚拟状态拉回，并清除继续远离可行参考的速度分量；持续超限 `lag_freeze_time_s` 后冻结积分，由上层 `resume()` 恢复。滞后计时可用 `lagExceedTime()` 读取。
+
+阻抗摩擦补偿仅在 `friction_model` 和 `friction_user` 均非空时启用。启用库仑＋黏滞、Stribeck 或平滑模型时，分别传入 `FrictionParamsFor<N>`、`StribeckParamsFor<N>` 或 `SmoothFrictionParamsFor<N>` 对象的地址；对象由调用方持有，生命周期须覆盖控制器的使用。仅填写 `friction_default_params` 也需显式传递其地址才能启用。平滑模型用 `tanh(v/w)` 替代 `sign(v)`，按补偿比例 β 只补偿部分摩擦，默认不补偿粘滞项，并可按轴限制补偿力矩；`smoothFrictionModel` 取前馈宽度 `smooth_width_rad_s`，`smoothObserverFrictionModel` 取观测宽度 `observer_smooth_width_rad_s`，配合 `friction_velocity_source` 选择用参考速度还是实测速度。阻抗控制器在力矩限幅前检查合成结果；任何关节出现非有限值时返回 `InvalidInput`，整组输出保持调用前的值。
+
+阻抗的弹簧误差按 `max_position_error`（默认 0.1 m）与 `max_rotation_error`（默认 0.5 rad）逐分量钳位后再乘刚度，置 0 表示关闭。力矩变化率限制由独立的 `TorqueRateLimiter` 完成，阻抗控制器本身仍是无状态纯函数。
 
 ## 构建与测试
 
@@ -36,7 +46,7 @@ cmake --build third_party/ArmControl/build-library-tests
 ctest --test-dir third_party/ArmControl/build-library-tests --output-on-failure
 ```
 
-测试覆盖模型有限差分、重力与动力学、IK、Ruckig 插补，以及不同臂数下的 DAQP 约束和工作区复用。Windows MinGW x64 还会运行三库组合调用的堆分配计数测试。启用 `-DARM_CTRL_BUILD_URDF=ON -Dtinyxml2_DIR=...` 后另有 URDF 导入/导出测试。
+测试覆盖模型有限差分、重力与动力学、IK、差分 IK、Ruckig 关节插补与笛卡尔直线轨迹、导纳（含回拉与滞后冻结）、阻抗（含平滑摩擦与误差钳位）、模式切换混合、参数斜坡、力矩变化率限制，以及不同臂数下的 DAQP 约束和工作区复用。Windows MinGW x64 还会运行三库组合调用的堆分配计数测试。启用 `-DARM_CTRL_BUILD_URDF=ON -Dtinyxml2_DIR=...` 后另有 URDF 导入/导出测试。
 
 ## URDF 导入与模型导出（可选）
 

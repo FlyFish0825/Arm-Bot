@@ -13,6 +13,12 @@
 - [7. 速度 QP｜选择臂数和每臂轴数](#7-速度-qp选择臂数和每臂轴数)
 - [8. 关节参考与力矩辅助函数](#8-关节参考与力矩辅助函数)
 - [9. 常见问题与排查](#9-常见问题与排查)
+- [10. DifferentialIKFor\<N\>｜速度级差分 IK](#10-differentialikfornn速度级差分-ik)
+- [11. CartesianTrajectory｜笛卡尔直线轨迹](#11-cartesiantrajectory笛卡尔直线轨迹)
+- [12. 导纳回拉与阻抗扩展](#12-导纳回拉与阻抗扩展)
+- [13. ModeTransitionFor\<Dim\>｜无扰模式切换](#13-modetransitionfordim无扰模式切换)
+- [14. ParameterRamp 与 TorqueRateLimiter](#14-parameterramp-与-torqueratelimiter)
+- [15. BoxQPIKFor\<N\>｜盒约束 QP 逆运动学](#15-boxqpikfornn盒约束-qp-逆运动学)
 
 ## 1. 按手里的输入选择模块
 
@@ -20,9 +26,16 @@
 | --- | --- | --- |
 | 当前关节角 `q`、关节速度 `dq`、所需关节加速度 `ddq` | [RobotModel](include/arm_ctrl/model/robot_model.hpp)，使用 RBDL | 工具和连杆的世界系位姿、雅可比、重力与刚体逆动力学 |
 | 目标工具位姿 | [inverseKinematicsMultiStart](include/arm_ctrl/kinematics/inverse_kinematics.hpp) | 满足位姿容差和关节限位的关节目标，或失败状态 |
+| 目标工具位姿，且要求解全程不越关节限位 | [BoxQPIK](include/arm_ctrl/kinematics/box_qp_ik.hpp)，使用 DAQP | 限位内必然可行的关节角，或失败状态 |
 | 当前 `q/dq/ddq` 和目标关节角 | [PositionController](include/arm_ctrl/control/position_controller.hpp)，使用 Ruckig | 下一拍关节位置、速度、加速度参考 |
 | 各臂关节角、工具雅可比、期望工具速度、线性约束 | [MultiArmVelocityQP](include/arm_ctrl/control/safety_velocity_qp.hpp)，使用 DAQP | 各臂关节速度和求解状态 |
 | 仿真时间和实测关节状态 | [joint_demo](include/arm_ctrl/demo/joint_demo.hpp) | J2 正弦参考、关节 PD 加重力补偿的力矩 |
+| 参考构型的位姿误差、期望工具旋量与雅可比 | [DifferentialIK](include/arm_ctrl/kinematics/differential_ik.hpp) | 本拍关节速度、可达工具旋量与缩放/奇异诊断 |
+| 起点与终点工具位姿 | [CartesianTrajectory](include/arm_ctrl/control/cartesian_trajectory.hpp) | 每拍工具位姿与世界系旋量（直线 + slerp） |
+| 虚拟目标位姿与可实现参考位姿 | [AdmittanceController](include/arm_ctrl/control/admittance_controller.hpp) 的四参数 `update()` | 回拉修正后的目标位姿与旋量，或冻结状态 |
+| 两种模式的最终力矩 | [ModeTransition](include/arm_ctrl/control/mode_transition.hpp) | 平滑混合后的下发力矩 |
+| 上层请求的新参数值 | [ParameterRamp](include/arm_ctrl/control/parameter_ramp.hpp) | 按最大变化率逼近的当前实际参数值 |
+| 目标关节力矩 | [TorqueRateLimiter](include/arm_ctrl/control/torque_rate_limiter.hpp) | 限变化率后的关节力矩 |
 
 ```text
 目标工具位姿 → 多初值 IK → 目标关节角 → Ruckig → 每拍关节位置、速度、加速度
@@ -1106,3 +1119,237 @@ for (int i = 0; i < N; ++i) {
 | 运行一段时间后数值漂移 | 上层负责目标/状态的连续性；库内不做状态积分（QP 的 `dq` 需调用方积分） |
 
 库本身的构建、测试和安装命令见 [README](README.md) 与本文第 2 节。接到总线时，由应用层负责周期调度、状态同步、异常处置和最终指令下发。
+
+## 10. DifferentialIKFor\<N\>｜速度级差分 IK
+
+头文件：[kinematics/differential_ik.hpp](include/arm_ctrl/kinematics/differential_ik.hpp)。解决"连续小幅运动"的逐拍关节速度，与第 5 节的迭代式 IK 分工：大范围目标位姿用 IK，柔顺控制/直线跟踪的逐拍速度用本模块。求解无内部状态，运行期零堆分配。
+
+### 10.1 快速上手
+
+```cpp
+#include <arm_ctrl/kinematics/differential_ik.hpp>
+
+arm_ctrl::DifferentialIKParamsFor<6> p;      // 默认：位置/姿态增益 5 1/s，λ = 0.02，各轴 1 rad/s
+p.max_velocity.setConstant(1.0);
+arm_ctrl::DifferentialIKFor<6> ik(p);
+
+arm_ctrl::DifferentialIKInputFor<6> in;
+in.target_pose = x_d;                        // 期望工具位姿（世界系）
+in.current_pose = kin.T_world_tool;          // 参考构型 FK 结果
+in.desired_twist = v_d;                      // 期望工具旋量（世界系）
+in.J = model.toolJacobian(kin);              // 参考构型雅可比
+in.q = q_ref;                                // 参考关节角
+
+arm_ctrl::DifferentialIKResultFor<6> r;
+if (ik.solve(in, r) == arm_ctrl::DifferentialIKStatus::Ok) {
+    q_ref += r.dq * dt;                      // 参考状态同步由调用方推进
+    // r.achieved_twist 为 J·dq，可直接喂给导纳回拉
+}
+```
+
+### 10.2 求解式与缩放
+
+- 任务速度：`V = V_d + [pos_gain·e_p; rot_gain·e_r]`，`e_p` 为位置差、`e_r` 为目标姿态相对当前姿态的转动向量。
+- 关节速度：`dq = Jᵀ(JJᵀ + λ²I)⁻¹·V`，`fixed_lambda` 越大越稳、跟踪越慢。
+- 统一缩放：`s = min(1, min_i 上限_i / |dq_i|)`，整组同比例缩放，末端瞬时运动方向不变；`scale`、`velocity_limited`、`position_limited` 给出诊断。
+- 制动距离：启用 `use_position_braking` 后各轴上限再取 `sqrt(2·brake_acceleration·d_remain)`；已在限位外且继续向外时该轴上限为 0，整组速度被缩到零。
+- 零空间：`posture_gain > 0` 时叠加 `(I − J⁺J)·posture_gain·(posture_target − q)`，不干扰笛卡尔任务。
+- 奇异诊断：`compute_sigma_min` 打开后 `sigma_min` 为 `JJᵀ` 最小特征值的平方根，低于 `sigma_threshold` 时 `near_singular` 置位。
+
+### 10.3 返回状态与处理
+
+| 状态 | 含义 | 处理 |
+| --- | --- | --- |
+| `Ok` | `result` 已写入 | 推进 `q_ref` 并重新计算 FK/雅可比 |
+| `InvalidInput` | 位姿、旋量、雅可比或关节角含非有限值 | `result` 不写入，检查本拍采样 |
+| `NumericalFailure` | 线性分解失败或结果含非有限值 | `result` 不写入，增大 `fixed_lambda` 或停止本拍 |
+
+参数非法（负增益、`max_velocity <= 0`、启用制动但限位/加速度非法）在构造和 `setParams()` 抛出 `std::invalid_argument`，原参数保持不变。
+
+## 11. CartesianTrajectory｜笛卡尔直线轨迹
+
+头文件：[control/cartesian_trajectory.hpp](include/arm_ctrl/control/cartesian_trajectory.hpp)。在起点与终点工具位姿之间生成"直线平移 + 姿态 slerp"轨迹，时间缩放复用 Ruckig 单自由度实例，后端通过 PIMPL 隐藏 Ruckig，构造后运行期零堆分配。
+
+### 11.1 快速上手
+
+```cpp
+#include <arm_ctrl/control/cartesian_trajectory.hpp>
+
+arm_ctrl::CartesianLimits limits;            // 平移 0.25 m/s、转动 1 rad/s 等，可按需调整
+arm_ctrl::CartesianTrajectory traj(0.002, limits);
+traj.reset(current_tool_pose);               // 以当前位姿为起点
+traj.setTarget(target_tool_pose);            // 以当前位姿为新起点规划
+
+arm_ctrl::Pose pose;
+arm_ctrl::TwistVec twist;
+const auto status = traj.update(pose, twist); // Working / Finished / NotReady / SolverFailure
+```
+
+### 11.2 关键约定
+
+- 平移与转动各一组速度/加速度/jerk 上限，折算到归一化路径参数 `s ∈ [0,1]` 后取较严格的一组，因此两类运动约束同时满足。
+- 输出位姿为 `p0 + d·s` 与 `exp(r·s)·R0`；输出旋量为路径导数乘 `ṡ`（世界系）。
+- 起终点重合（长度与角度都不超过 1e-12）时不规划时间缩放，`update()` 直接返回 `Finished` 且旋量为零。
+- 运动中换目标时保持当前速度大小、方向改为沿新直线（存在方向突变，需上层注意）；`setTarget()` 校验失败时保持原轨迹不变。
+- `translationLength()` / `rotationAngle()` 返回当前路径长度 [m] 与角度 [rad]。
+
+## 12. 导纳回拉与阻抗扩展
+
+### 12.1 导纳：虚拟状态回拉
+
+头文件：[control/admittance_controller.hpp](include/arm_ctrl/control/admittance_controller.hpp)。原有三参数 `update()` 行为不变；新增四参数重载接收"可实现参考位姿"，用于安全 QP / 差分 IK 限制运动时把虚拟目标拉回。
+
+```cpp
+arm_ctrl::AdmittanceParams p;                // 原有 M/D/K、限幅与牵引绳
+p.pullback_gain = 8.0;                       // 回拉增益 [1/s]；0 表示关闭
+p.pullback_vel_trans = 0.05;                 // 平移回拉速度上限 [m/s]
+p.pullback_vel_rot = 0.2;                    // 转动回拉速度上限 [rad/s]
+p.lag_freeze_trans = 0.02;                   // 平移滞后冻结阈值 [m]
+p.lag_freeze_rot = 0.0;                      // 转动滞后冻结阈值 [rad]；0 表示不因转动冻结
+p.lag_freeze_time_s = 0.5;                   // 滞后持续超限多久后冻结 [s]；0 表示不冻结
+
+const auto status = admittance.update(wrench_world, feasible_pose, target, twist);
+```
+
+- 滞后 `e_lag = X_virtual − X_feasible`：平移取位置差，转动取相对旋转的转动向量。
+- 超限时按 `min(pullback_gain·|e_lag|, 回拉速度上限)` 修正漂移，并清除继续远离可行参考的速度分量（切向滑动与回程分量保留）。
+- 持续超限达到 `lag_freeze_time_s` 后冻结积分并返回 `Frozen`，由上层 `resume()` 恢复；`lagExceedTime()` 可读取累计时间。
+- 返回状态优先级：`InvalidInput` / `NotReady` / `Frozen` > `Leashed` > `Pullback` > `Ok`。可行参考含非有限值时整拍拒绝，状态与输出保持上一拍。
+
+### 12.2 阻抗：平滑摩擦与弹簧误差钳位
+
+头文件：[control/impedance_controller.hpp](include/arm_ctrl/control/impedance_controller.hpp)。控制器仍是无状态纯函数（`update` 为 `const`）。
+
+- 平滑摩擦：`SmoothFrictionParamsFor<N>` + `smoothFrictionModel<N>` / `smoothObserverFrictionModel<N>`，模型为 `β·[Fc·tanh(v/w) + (compensate_viscous ? b·v : 0)]`，再按轴夹到 `±max_compensation_nm`（0 表示不限）。前馈配参考速度用 `smooth_width_rad_s`（默认 0.02 rad/s），观测配实测速度用 `observer_smooth_width_rad_s`（默认 0.20 rad/s）。
+- 速度来源：`friction_velocity_source` 选择把输入的 `dq`（`Measured`）还是 `dq_reference`（`Reference`）传给摩擦回调。
+- 弹簧误差钳位：`max_position_error`（默认 0.1 m）与 `max_rotation_error`（默认 0.5 rad）对位姿误差逐分量钳位后再乘刚度，置 0 关闭。
+- 力矩变化率限制由独立的 [TorqueRateLimiter](include/arm_ctrl/control/torque_rate_limiter.hpp) 完成，不改变阻抗控制器的无状态契约。
+
+## 13. ModeTransitionFor\<Dim\>｜无扰模式切换
+
+头文件：[control/mode_transition.hpp](include/arm_ctrl/control/mode_transition.hpp)。只对"最终下发力矩"做混合，不感知具体控制器，因此不受"增益与参考同时变化"交叉项的影响。
+
+```cpp
+arm_ctrl::ModeTransitionParamsFor<6> p;      // dt_s = 0.002，进入 1 s，退出 0.5 s
+arm_ctrl::ModeTransitionFor<6> transition(p);
+
+transition.update(tau_old, tau_out);         // 旧模式先跑几拍，锚定最近一次输出
+transition.begin(arm_ctrl::TransitionDirection::EnterCompliance);
+// 过渡期间：if (transition.active()) 暂停导纳虚拟状态积分
+transition.update(tau_new, tau_out);         // τ = (1−α)·τ_anchor + α·τ_new，α = 3s² − 2s³
+transition.abort();                          // 安全事件：下一拍直接输出新指令
+```
+
+| 状态 | 含义 |
+| --- | --- |
+| `Inactive` | 未处于过渡，输出等于新指令 |
+| `Blending` | 过渡中，输出为锚定旧指令与新指令的混合 |
+| `Completed` | 本拍完成过渡，输出等于新指令 |
+| `InvalidInput` | 新指令或锚定值含非有限值：不混合、不推进进度、不写输出 |
+
+进入柔顺模式用 `enter_duration_s`，退出用 `exit_duration_s`；`begin(0.0)` 等同立即切换。过渡期间重设参数不影响已开始的过渡。
+
+## 14. ParameterRamp 与 TorqueRateLimiter
+
+### 14.1 ParameterRamp｜参数在线斜坡
+
+头文件：[control/parameter_ramp.hpp](include/arm_ctrl/control/parameter_ramp.hpp)。`requested` 立即登记、`applied` 按最大变化率逐拍逼近，标量用 `ParameterRamp`，向量用 `ParameterRampFor<Dim>`（逐分量独立）。
+
+```cpp
+arm_ctrl::ParameterRampParams p;
+p.initial = 100.0;                           // 初始 applied（同时作为 requested）
+p.max_rate = 200.0;                          // 最大变化率 [单位/s]
+arm_ctrl::ParameterRamp ramp(p);
+
+ramp.setRequested(800.0);                    // 上层请求，不改变 applied
+const double k = ramp.update(dt);            // 每拍 clip(target − applied, ±rate·dt)
+ramp.snap(100.0);                            // 切模式/恢复时跳过斜坡
+```
+
+- `use_bounds` 打开时请求值与 `snap()` 值被夹持到 `[min_value, max_value]`。
+- 非有限请求值被拒绝并返回 `false`，状态不变；`update()` 遇到非有限或 `<= 0` 的周期不推进。
+- `atTarget(tolerance)` 判断是否已到达请求值。
+
+### 14.2 TorqueRateLimiterFor\<N\>｜力矩变化率限制
+
+头文件：[control/torque_rate_limiter.hpp](include/arm_ctrl/control/torque_rate_limiter.hpp)。只限变化率、不限幅值（幅值由阻抗控制器等上游负责）。
+
+```cpp
+arm_ctrl::TorqueRateLimitParamsFor<6> p;
+p.max_rate.setConstant(500.0);               // [N·m/s]；0 表示该轴不限制
+arm_ctrl::TorqueRateLimiterFor<6> limiter(p);
+
+limiter.reset(tau_measured);                 // 初始化/切模式时对齐起点（跳过限速）
+if (limiter.update(tau_target, dt, tau_out)) { /* tau_out 为限变化率后的力矩 */ }
+```
+
+- 未就绪时首拍直接把目标作为输出并置为就绪。
+- 目标含非有限值或周期非法时返回 `false`，不写输出、内部状态保持上一拍。
+- 参数非法（负变化率或非有限值）在构造和 `setParams()` 抛出 `std::invalid_argument`。
+
+## 15. BoxQPIKFor\<N\>｜盒约束 QP 逆运动学
+
+头文件：[kinematics/box_qp_ik.hpp](include/arm_ctrl/kinematics/box_qp_ik.hpp)，后端使用 DAQP。
+
+**作用**：与第 5 节相同的输入（世界系工具目标位姿 + 关节初值），但每一步迭代都用一个**盒约束二次规划**求关节增量：关节位置限位和信赖域步长作为硬约束进入 QP，所以迭代全程的关节角都落在限位内，不需要事后投影或校验。
+
+与第 5 节 DLS 求解器的分工：
+
+| | `inverseKinematics` / `MultiStart` | `BoxQPIKFor<N>` |
+| --- | --- | --- |
+| 每步求解 | 阻尼最小二乘伪逆 + 回溯线搜索 | 高斯-牛顿 + 盒约束 QP（DAQP） |
+| 关节限位 | 单初值不检查；多初值收敛后校验 | 硬约束，解恒在限位内 |
+| 初值策略 | 暖启动 → 恢复迭代 → 随机重启 | 只有单初值，不做全局搜索 |
+| 适用 | 需要多初值兜底、奇异附近要自适应阻尼 | 限位敏感、要求解始终可行、已有较好初值 |
+
+### 15.1 快速上手
+
+```cpp
+#include "arm_ctrl/kinematics/box_qp_ik.hpp"
+using namespace arm_ctrl;
+
+BoxQPIK solver;                       // 构造时一次性初始化 DAQP 工作区，之后零堆分配
+JointVec q_goal;
+const BoxQPIKStatus status = solver.solve(model, target, q_warm, q_goal);
+if (status == BoxQPIKStatus::Converged) { /* q_goal 可直接下发 */ }
+```
+
+- 一条臂一个实例，构造后可在控制线程内反复 `solve()`；实例不可拷贝、不可移动。
+- `q_warm` 必须落在 `model.angleLimits()` 内，否则直接返回 `QpInfeasible`。
+- 默认 `time_budget_us = 0`（不限时）；实时环路上建议设成小于控制周期的值，超时会返回 `TimeBudgetExceeded` 并把 `q_result` 恢复为 `q_warm`。
+
+### 15.2 `BoxQPIKParamsFor<N>` 字段
+
+| 字段 | 默认值 | 作用 |
+| --- | --- | --- |
+| `max_iter` | `64` | 外层最大迭代次数 |
+| `pos_tol` | `1e-4` m | 位置收敛容差 |
+| `rot_tol` | `1e-3` rad | 姿态收敛容差 |
+| `rot_weight` | `0.3` | 姿态误差权重，与 DLS 求解器一致 |
+| `damping` | `1e-3` | QP 海森矩阵对角阻尼，保证严格正定 |
+| `step_gain` | `0.8` | 步长增益，取代线搜索；过大在非线性强的区域易振荡 |
+| `max_joint_step` | `0.08` rad | 单步单关节最大位移 |
+| `max_step_norm` | `0.12` rad | 单步关节位移欧氏范数上限 |
+| `time_budget_us` | `0` | 整次求解时间预算 [us]，0 表示不限 |
+
+参数非法（迭代次数 < 1、容差/阻尼/增益/信赖域 ≤ 0、非有限值）在构造和 `setParams()` 抛出 `std::invalid_argument`，`setParams()` 失败不改动原参数。
+
+### 15.3 返回状态与处理
+
+| 状态 | 含义 | 上层处理 |
+| --- | --- | --- |
+| `Converged` | 位姿达到 `pos_tol`、`rot_tol`，且解在限位内 | 采用 `q_result`；记作下次暖启动 |
+| `MaxIterations` | 用完迭代预算仍未达容差；`q_result` 为最后一次迭代值，仍在限位内 | 换更好的初值、增大 `max_iter`，或改用第 5 节多初值接口 |
+| `QpInfeasible` | 初值不在关节限位内，或 QP 判定不可行 | 检查 `q_warm` 与 `model.angleLimits()` |
+| `QpFailure` | DAQP 异常退出或解未通过有限性/边界后验校验 | 检查目标与模型参数；必要时增大 `damping` |
+| `NumericalFailure` | 输入含非有限值 | 检查 `q_init` 与目标位姿 |
+| `TimeBudgetExceeded` | 超出时间预算，`q_result` 恢复为 `q_init` | 保持上一拍目标或停机 |
+
+### 15.4 常见错误
+
+| 现象 | 原因与处理 |
+| --- | --- |
+| 始终返回 `QpInfeasible` | `q_warm` 超出 `model.angleLimits()`；先夹持或换初值 |
+| 迭代到 `MaxIterations` 仍不收敛 | 目标不可达或初值太远；本模块没有多初值兜底，改用 `inverseKinematicsMultiStart` |
+| 奇异附近来回振荡 | 没有线搜索与自适应阻尼；减小 `step_gain` 或增大 `damping` |
+| 大范围重定位失败 | 单初值局部收敛；先用多初值或 KD 种子池选初值，再交给本模块精修 |

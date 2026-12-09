@@ -1,5 +1,6 @@
-// ImpedanceControllerFor 单元测试：参数校验、刚度/阻尼映射、重力/摩擦前馈、力矩限幅、
-// 零空间姿态项、非法输入保护、零堆分配与单拍耗时统计。单位：长度 [m]、角度 [rad]、力/力矩 [N]/[N·m]。
+// ImpedanceControllerFor 单元测试：参数校验、刚度/阻尼映射、弹簧误差钳位、重力/摩擦前馈、
+// 平滑摩擦模型与速度来源、力矩限幅、零空间姿态项、非法输入保护、零堆分配与单拍耗时统计。
+// 单位：长度 [m]、角度 [rad]、力/力矩 [N]/[N·m]。
 // 判定：全部断言通过时返回 0，任一失败打印并返回 1。
 
 #include "arm_ctrl/control/impedance_controller.hpp"
@@ -252,6 +253,125 @@ void testStribeck() {
     CHECK(c.params().friction_user == &sp);
 }
 
+// 功能：内置平滑摩擦模型：tanh 形状、补偿比例 β、粘滞项开关、各轴补偿上限、
+// 前馈/观测两套平滑宽度，以及摩擦前馈的速度来源（实测或参考）。
+void testSmoothFriction() {
+    std::printf("[5d] 平滑摩擦模型与速度来源\n");
+    arm_ctrl::SmoothFrictionParamsFor<kN> sp;
+    sp.coulomb_nm.setConstant(0.5);
+    sp.viscous_nms_rad.setConstant(0.2);
+    sp.compensation = 0.7;
+    sp.smooth_width_rad_s = 0.02;
+    sp.observer_smooth_width_rad_s = 0.20;
+    sp.compensate_viscous = false;
+
+    ImpedanceParamsFor<kN> p;
+    p.K.setZero();
+    p.D.setZero();
+    p.friction_model = &arm_ctrl::smoothFrictionModel<kN>;
+    p.friction_user = &sp;
+    ImpedanceControllerFor<kN> c(p);
+
+    auto in = makeIdentityInput();
+    arm_ctrl::JointVecFor<kN> tau;
+    auto expectAt = [](double v) { return 0.7 * 0.5 * std::tanh(v / 0.02); };
+    const double samples[] = {0.0, 0.005, 0.02, 0.1, 1.0, -0.05, -1.0};
+    for (double v : samples) {
+        in.dq.setConstant(v);
+        CHECK(c.update(in, tau) == ImpedanceStatus::Ok);
+        CHECK(std::abs(tau[0] - expectAt(v)) < 1e-12);
+    }
+    CHECK(std::abs(expectAt(1e-4)) < 0.01);  // 零速附近平滑过渡，没有 sign 的满幅跳变
+
+    // 观测模型使用更宽的平滑宽度。
+    p.friction_model = &arm_ctrl::smoothObserverFrictionModel<kN>;
+    c.setParams(p);
+    in.dq.setConstant(0.02);
+    CHECK(c.update(in, tau) == ImpedanceStatus::Ok);
+    CHECK(std::abs(tau[0] - 0.7 * 0.5 * std::tanh(0.02 / 0.20)) < 1e-12);
+
+    // 粘滞项默认不补偿；打开后叠加 b·v 并同样乘 β。
+    sp.compensate_viscous = true;
+    p.friction_model = &arm_ctrl::smoothFrictionModel<kN>;
+    c.setParams(p);
+    in.dq.setConstant(1.0);
+    CHECK(c.update(in, tau) == ImpedanceStatus::Ok);
+    CHECK(std::abs(tau[0] - 0.7 * (0.5 * std::tanh(1.0 / 0.02) + 0.2 * 1.0)) < 1e-12);
+    sp.compensate_viscous = false;
+
+    // 各轴补偿上限（0 表示该轴不限幅）。
+    sp.max_compensation_nm.setConstant(0.1);
+    c.setParams(p);
+    in.dq.setConstant(1.0);
+    CHECK(c.update(in, tau) == ImpedanceStatus::Ok);
+    for (int i = 0; i < kN; ++i) CHECK(std::abs(tau[i] - 0.1) < 1e-12);
+
+    // 速度来源：Reference 时前馈取 dq_reference，Measured 时取 dq。
+    sp.max_compensation_nm.setZero();
+    p.friction_velocity_source = arm_ctrl::FrictionVelocitySource::Reference;
+    c.setParams(p);
+    in.dq.setConstant(0.0);
+    in.dq_reference.setConstant(1.0);
+    CHECK(c.update(in, tau) == ImpedanceStatus::Ok);
+    CHECK(std::abs(tau[0] - 0.7 * 0.5 * std::tanh(1.0 / 0.02)) < 1e-12);
+    p.friction_velocity_source = arm_ctrl::FrictionVelocitySource::Measured;
+    c.setParams(p);
+    CHECK(c.update(in, tau) == ImpedanceStatus::Ok);
+    CHECK(tau.isZero(0.0));  // 实测速度为零 -> 无补偿
+
+    // 非法平滑参数被拒绝，且原上下文保持生效。
+    auto invalid = sp;
+    invalid.smooth_width_rad_s = 0.0;
+    p.friction_user = &invalid;
+    bool rejected = false;
+    try { c.setParams(p); } catch (const std::invalid_argument&) { rejected = true; }
+    CHECK(rejected);
+    CHECK(c.params().friction_user == &sp);
+}
+
+// 功能：弹簧误差钳位：大位姿误差被逐分量限制后再乘刚度，上限置 0 表示关闭。
+void testSpringErrorClamp() {
+    std::printf("[3b] 弹簧误差钳位\n");
+    ImpedanceParamsFor<kN> p;
+    p.K.setConstant(100.0);
+    p.D.setZero();
+    ImpedanceControllerFor<kN> c(p);  // 默认上限：平移 0.1 m、转动 0.5 rad
+    auto in = makeIdentityInput();
+    arm_ctrl::JointVecFor<kN> tau;
+
+    in.target_pose.translation().x() = 1.0;  // 远超 0.1 m
+    CHECK(c.update(in, tau) == ImpedanceStatus::Ok);
+    CHECK(std::abs(tau[0] - 10.0) < 1e-12);  // 100 N/m × 0.1 m
+
+    in.target_pose.translation().x() = -1.0;  // 反向同样钳位
+    CHECK(c.update(in, tau) == ImpedanceStatus::Ok);
+    CHECK(std::abs(tau[0] + 10.0) < 1e-12);
+
+    in.target_pose = arm_ctrl::Pose::Identity();
+    in.target_pose.linear() = Eigen::AngleAxisd(2.0, Eigen::Vector3d::UnitZ()).toRotationMatrix();
+    CHECK(c.update(in, tau) == ImpedanceStatus::Ok);
+    CHECK(std::abs(tau[5] - 100.0 * 0.5) < 1e-9);  // 转动误差钳到 0.5 rad
+
+    in.target_pose = arm_ctrl::Pose::Identity();
+    in.target_pose.translation().y() = 0.05;  // 误差在上限内时不受影响
+    CHECK(c.update(in, tau) == ImpedanceStatus::Ok);
+    CHECK(std::abs(tau[1] - 5.0) < 1e-12);
+
+    p.max_position_error = 0.0;  // 0 表示关闭钳位
+    p.max_rotation_error = 0.0;
+    c.setParams(p);
+    in.target_pose.translation().x() = 1.0;
+    in.target_pose.translation().y() = 0.0;
+    CHECK(c.update(in, tau) == ImpedanceStatus::Ok);
+    CHECK(std::abs(tau[0] - 100.0) < 1e-12);
+
+    auto bad = p;
+    bad.max_position_error = -0.1;
+    bool thrown = false;
+    try { c.setParams(bad); } catch (const std::invalid_argument&) { thrown = true; }
+    CHECK(thrown);
+}
+
 // 功能：轴上力矩限幅：大误差下输出被裁剪到上限。
 void testTorqueLimit() {
     std::printf("[6] 力矩限幅\n");
@@ -417,10 +537,12 @@ int main() {
     testValidation();
     testZero();
     testStiffness();
+    testSpringErrorClamp();
     testDamping();
     testGravityFriction();
     testCustomFriction();
     testStribeck();
+    testSmoothFriction();
     testTorqueLimit();
     testNullSpace();
     testInvalidInput();
