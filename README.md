@@ -80,7 +80,7 @@
 
 * **编译器与工具链**：支持 C++17 的编译器（Windows MinGW-w64 GCC / MSVC 或 Linux GCC/Clang）、CMake >= 3.20、Ninja
 * **算法库依赖**：`Eigen3`、`RBDL`、`Ruckig`（>= 0.19）、`DAQP`；`tinyxml2` 仅在使用可选 URDF 组件时需要
-* **仿真依赖（可选）**：Windows MuJoCo 4.0.1 SDK（需要 SDK 内的 `simulate/` 源码）、GLFW 3.5.1；构建目录首次配置时下载并校验官方查看器使用的 LodePNG。若只用精简窗口，配置 `-DARM_MUJOCO_NATIVE_VIEWER=OFF`；只构建计算和导入模块时使用 `-DARM_BUILD_SIMULATION=OFF`。
+* **仿真依赖（可选）**：Windows MuJoCo 4.0.1 SDK（需要 SDK 内的 `simulate/` 源码）、GLFW 3.5.1；构建目录首次配置时下载并校验官方查看器使用的 LodePNG。若只用精简窗口，配置 `-DARM_MUJOCO_NATIVE_VIEWER=OFF`；只构建计算和导入模块时使用 `-DARM_BUILD_SIMULATION=OFF`。找不到 SDK 内的 `simulate/` 源码时配置会给出警告并自动降级为精简窗口；离线环境可用 `-DFETCHCONTENT_SOURCE_DIR_LODEPNG=<已下载的 lodepng 源码目录>` 跳过下载。
 
 ---
 

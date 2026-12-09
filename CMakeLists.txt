@@ -175,9 +175,16 @@ set_target_properties(collision_demo PROPERTIES
 if(ARM_MUJOCO_NATIVE_VIEWER)
     set(MUJOCO_SIMULATE_DIR "${MUJOCO_ROOT}/simulate")
     if(NOT EXISTS "${MUJOCO_SIMULATE_DIR}/simulate.cc")
-        message(FATAL_ERROR "MuJoCo Simulate sources are required. Use the MuJoCo 4.0.1 SDK or set ARM_MUJOCO_NATIVE_VIEWER=OFF.")
+        # 缺少 SDK 内的官方查看器源码时自动降级为精简窗口，避免默认配置直接失败。
+        message(WARNING
+            "MuJoCo Simulate sources not found at ${MUJOCO_SIMULATE_DIR}; "
+            "falling back to the simple viewer (ARM_MUJOCO_NATIVE_VIEWER=OFF). "
+            "Install the MuJoCo 4.0.1 SDK to enable the official Simulate interface.")
+        set(ARM_MUJOCO_NATIVE_VIEWER OFF)
     endif()
+endif()
 
+if(ARM_MUJOCO_NATIVE_VIEWER)
     include(FetchContent)
     if(POLICY CMP0135)
         cmake_policy(SET CMP0135 NEW)
