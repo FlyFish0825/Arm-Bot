@@ -11,7 +11,6 @@
 #include <Eigen/Cholesky>
 #include <Eigen/Geometry>
 
-#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
@@ -80,74 +79,6 @@ void stribeckFrictionModel(const JointVecFor<JointCount>& dq, void* user,
     }
 }
 
-// 平滑摩擦前馈模型参数（逐轴）：
-//   f(v) = β·[Fc·tanh(v/w) + (compensate_viscous ? b·v : 0)]，再按轴限幅到 ±max_compensation_nm。
-// 与 defaultFrictionModel 的 sign(v) 相比，tanh 在零速附近连续可导，避免速度过零时补偿力矩跳变引起的抖振；
-// β < 1 时只补偿部分摩擦，剩余部分由阻抗反馈吸收，稳定性优先于完全补偿。
-template <int JointCount>
-struct SmoothFrictionParamsFor {
-    JointVecFor<JointCount> coulomb_nm =                        // Fc 库仑分量 [N·m]；须 >= 0。
-        JointVecFor<JointCount>::Zero();
-    JointVecFor<JointCount> viscous_nms_rad =                   // b 粘滞摩擦系数 [N·m·s/rad]；须 >= 0。
-        JointVecFor<JointCount>::Zero();
-    double compensation = 0.7;                                  // β 补偿比例 (0, 1]；工程建议 0.3~0.7。
-    double smooth_width_rad_s = 0.02;                           // 前馈（参考速度）平滑宽度 w [rad/s]；须 > 0。
-    double observer_smooth_width_rad_s = 0.20;                  // 观测（实测速度）平滑宽度 [rad/s]；须 > 0。
-    bool compensate_viscous = false;                            // 是否补偿粘滞项；默认关闭以免放大速度噪声。
-    JointVecFor<JointCount> max_compensation_nm =               // 各轴补偿力矩上限 [N·m]；0 表示该轴不限幅。
-        JointVecFor<JointCount>::Zero();
-};
-
-// 功能：按给定平滑宽度计算平滑摩擦补偿（smoothFrictionModel / smoothObserverFrictionModel 的公共实现）。
-// 输入：dq - 关节角速度 [rad/s]；p - 平滑摩擦参数；width - 平滑宽度 [rad/s]（须 > 0）。
-// 输出：tau_friction_out - 摩擦补偿前馈力矩 [N·m]（方向与运动方向一致）。
-template <int JointCount>
-void smoothFrictionWithWidth(const JointVecFor<JointCount>& dq, const SmoothFrictionParamsFor<JointCount>& p,
-                             double width, JointVecFor<JointCount>& tau_friction_out) {
-    for (int i = 0; i < JointCount; ++i) {
-        const double v = dq[i];
-        // tanh(v/w) 在 |v| >> w 时趋于 ±1，等价于库仑项；零速附近平滑过渡到 0。
-        double compensation = p.coulomb_nm[i] * std::tanh(v / width);
-        if (p.compensate_viscous) {
-            compensation += p.viscous_nms_rad[i] * v;
-        }
-        compensation *= p.compensation;
-        const double limit = p.max_compensation_nm[i];
-        if (limit > 0.0) {
-            if (compensation > limit) compensation = limit;
-            if (compensation < -limit) compensation = -limit;
-        }
-        tau_friction_out[i] = compensation;
-    }
-}
-
-// 内置平滑摩擦模型（前馈用）：取 smooth_width_rad_s 作为平滑宽度，适合配合参考速度做前馈补偿。
-// 输入：dq - 关节角速度 [rad/s]；user - 指向 SmoothFrictionParamsFor<JointCount> 的上下文指针（须非空）。
-// 输出：tau_friction_out - 摩擦补偿前馈力矩 [N·m]。
-template <int JointCount>
-void smoothFrictionModel(const JointVecFor<JointCount>& dq, void* user,
-                         JointVecFor<JointCount>& tau_friction_out) {
-    const auto& p = *static_cast<const SmoothFrictionParamsFor<JointCount>*>(user);
-    smoothFrictionWithWidth<JointCount>(dq, p, p.smooth_width_rad_s, tau_friction_out);
-}
-
-// 内置平滑摩擦模型（观测用）：取 observer_smooth_width_rad_s 作为平滑宽度，
-// 适合配合含编码器噪声的实测速度做观测补偿。
-// 输入：dq - 关节角速度 [rad/s]；user - 指向 SmoothFrictionParamsFor<JointCount> 的上下文指针（须非空）。
-// 输出：tau_friction_out - 摩擦补偿前馈力矩 [N·m]。
-template <int JointCount>
-void smoothObserverFrictionModel(const JointVecFor<JointCount>& dq, void* user,
-                                 JointVecFor<JointCount>& tau_friction_out) {
-    const auto& p = *static_cast<const SmoothFrictionParamsFor<JointCount>*>(user);
-    smoothFrictionWithWidth<JointCount>(dq, p, p.observer_smooth_width_rad_s, tau_friction_out);
-}
-
-// 摩擦前馈所取用的关节速度来源。
-enum class FrictionVelocitySource {
-    Measured,   // 取输入中的实测关节角速度 dq（含噪声，宜配 smoothObserverFrictionModel）。
-    Reference   // 取输入中的参考关节角速度 dq_reference（无噪声，宜配 smoothFrictionModel）。
-};
-
 // 阻抗控制器参数（K/D 为 6 维对角元：前 3 轴平移，后 3 轴转动，世界系表达）。
 template <int JointCount>
 struct ImpedanceParamsFor {
@@ -155,19 +86,13 @@ struct ImpedanceParamsFor {
     Vec6 D = Vec6::Zero();                                  // 各方向阻尼 [N·s/m]/[N·m·s/rad]；须 >= 0。
     JointVecFor<JointCount> torque_limit =                     // 各轴力矩上限 [N·m]；0 表示该轴不限幅。
         JointVecFor<JointCount>::Zero();
-    // 弹簧误差上限：位姿误差逐分量钳位后再乘刚度，防止被推远后刚度力无界增长；0 表示不钳位。
-    double max_position_error = 0.1;                          // 平移误差上限（每轴）[m]；须 >= 0。
-    double max_rotation_error = 0.5;                          // 转动误差上限（每分量）[rad]；须 >= 0。
-    // 摩擦前馈模型：内置库仑+粘滞（defaultFrictionModel）、Stribeck（stribeckFrictionModel）、
-    // 平滑模型（smoothFrictionModel / smoothObserverFrictionModel）可选，也可替换为自定义函数；
-    // 置 nullptr 表示关闭。使用内置模型时，friction_user 应指向对应参数结构
-    // （FrictionParamsFor / StribeckParamsFor / SmoothFrictionParamsFor）；
+    // 摩擦前馈模型：内置库仑+粘滞（defaultFrictionModel）与 Stribeck（stribeckFrictionModel）可选，
+    // 也可替换为自定义函数；置 nullptr 表示关闭。
+    // 使用内置模型时，friction_user 应指向对应参数结构（FrictionParamsFor / StribeckParamsFor）；
     // 回调与上下文都非空才启用补偿。调用方须保持上下文有效，改参应与控制线程同步。
     FrictionModelFn<JointCount> friction_model = &defaultFrictionModel<JointCount>;
     void* friction_user = nullptr;                            // 调用方拥有的上下文；空表示摩擦补偿为零。
     FrictionParamsFor<JointCount> friction_default_params;    // 可选系数存储，显式传其地址时原对象须保持有效。
-    // 摩擦前馈取用的速度来源；仅决定把 dq 还是 dq_reference 传给摩擦回调，平滑宽度由所选模型决定。
-    FrictionVelocitySource friction_velocity_source = FrictionVelocitySource::Measured;
     double posture_stiffness = 0.0;                            // 零空间姿态刚度 [N·m/rad]；0 表示关闭。
     JointVecFor<JointCount> posture_target =                   // 零空间姿态目标关节角 [rad]。
         JointVecFor<JointCount>::Zero();
@@ -192,8 +117,6 @@ struct ImpedanceInputFor {
     JointVecFor<JointCount> q =                             // 当前关节角 [rad]（零空间姿态项用）。
         JointVecFor<JointCount>::Zero();
     JointVecFor<JointCount> dq =                            // 当前关节角速度 [rad/s]（摩擦前馈用）。
-        JointVecFor<JointCount>::Zero();
-    JointVecFor<JointCount> dq_reference =                  // 参考关节角速度 [rad/s]（摩擦前馈取 Reference 时使用）。
         JointVecFor<JointCount>::Zero();
     JointVecFor<JointCount> gravity_nm =                    // 重力补偿力矩 [N·m]（由模型/标定给出）。
         JointVecFor<JointCount>::Zero();
@@ -222,10 +145,8 @@ public:
     }
 
     // 功能：单拍计算关节指令力矩：
-    //   tau = Jᵀ·(K·clamp(e) + D·ė) + τ_gravity + τ_friction + N·(k_posture·(q_posture − q))，随后按轴上力矩限幅。
-    //   其中 e = [目标位置 − 当前位置; 目标姿态 × 当前姿态ᵀ 的轴角]，按 max_position_error / max_rotation_error
-    //   逐分量钳位（0 表示不钳位）；ė = 目标旋量 − 当前旋量；
-    //   τ_friction 的输入速度由 friction_velocity_source 在 dq 与 dq_reference 之间选择；
+    //   tau = Jᵀ·(K·e + D·ė) + τ_gravity + τ_friction + N·(k_posture·(q_posture − q))，随后按轴上力矩限幅。
+    //   其中 e = [目标位置 − 当前位置; 目标姿态 × 当前姿态ᵀ 的轴角]，ė = 目标旋量 − 当前旋量；
     //   N = I − J⁺J（J⁺ 为 DLS 伪逆，仅 posture_stiffness > 0 时计算）。
     // 输入：in - 参考/当前位姿与旋量、雅可比、关节状态、重力项（均为世界系/关节空间，见类型注释）。
     // 输出：
@@ -236,8 +157,7 @@ public:
         // 1) 输入合法性检查（位姿矩阵、旋量、雅可比、关节状态与重力项）
         if (!in.target_pose.matrix().allFinite() || !in.current_pose.matrix().allFinite() ||
             !in.target_twist.allFinite() || !in.current_twist.allFinite() || !in.J.allFinite() ||
-            !in.q.allFinite() || !in.dq.allFinite() || !in.dq_reference.allFinite() ||
-            !in.gravity_nm.allFinite()) {
+            !in.q.allFinite() || !in.dq.allFinite() || !in.gravity_nm.allFinite()) {
             return ImpedanceStatus::InvalidInput;
         }
 
@@ -247,32 +167,17 @@ public:
         const Eigen::Matrix3d R_err =
             in.target_pose.rotation() * in.current_pose.rotation().transpose();
         error6.tail<3>() = logRot(R_err);
-        // 2a) 弹簧误差钳位：逐分量限制到上限，抑制被推远/被卡住后刚度力无界增长（上限为 0 表示关闭）。
-        if (params_.max_position_error > 0.0) {
-            for (int i = 0; i < 3; ++i) {
-                error6[i] = std::clamp(error6[i], -params_.max_position_error, params_.max_position_error);
-            }
-        }
-        if (params_.max_rotation_error > 0.0) {
-            for (int i = 3; i < 6; ++i) {
-                error6[i] = std::clamp(error6[i], -params_.max_rotation_error, params_.max_rotation_error);
-            }
-        }
 
         // 3) 速度误差与广义力：F = K·e + D·ė
         const TwistVec twist_err = in.target_twist - in.current_twist;
         const WrenchVec wrench =
             params_.K.cwiseProduct(error6) + params_.D.cwiseProduct(twist_err);
 
-        // 4) 关节力矩：Jᵀ·F + 重力补偿 + 摩擦前馈（模型可替换；速度来源由 friction_velocity_source 决定）
+        // 4) 关节力矩：Jᵀ·F + 重力补偿 + 摩擦前馈（默认库仑+粘滞，可替换为自定义函数）
         JointVecFor<JointCount> tau = in.J.transpose() * wrench + in.gravity_nm;
         if (params_.friction_model != nullptr && params_.friction_user != nullptr) {
-            const JointVecFor<JointCount>& friction_dq =
-                params_.friction_velocity_source == FrictionVelocitySource::Reference
-                    ? in.dq_reference
-                    : in.dq;
             JointVecFor<JointCount> tau_friction;
-            params_.friction_model(friction_dq, params_.friction_user, tau_friction);
+            params_.friction_model(in.dq, params_.friction_user, tau_friction);
             tau += tau_friction;
         }
 
@@ -325,10 +230,6 @@ private:
             !std::isfinite(params.dls_lambda) || params.dls_lambda < 0.0) {
             throw std::invalid_argument("Invalid impedance posture stiffness or DLS damping");
         }
-        if (!std::isfinite(params.max_position_error) || params.max_position_error < 0.0 ||
-            !std::isfinite(params.max_rotation_error) || params.max_rotation_error < 0.0) {
-            throw std::invalid_argument("Invalid impedance spring error limits");
-        }
         // 配置时只校验当前启用的内置模型。自定义上下文由调用方解释。
         if (params.friction_user == nullptr) return;
         if (params.friction_model == &defaultFrictionModel<JointCount>) {
@@ -345,17 +246,6 @@ private:
                 !f.stribeck_vel_rad_s.allFinite() || (f.stribeck_vel_rad_s.array() <= 0.0).any() ||
                 !std::isfinite(f.shape_delta) || f.shape_delta <= 0.0) {
                 throw std::invalid_argument("Invalid Stribeck friction parameters");
-            }
-        } else if (params.friction_model == &smoothFrictionModel<JointCount> ||
-                   params.friction_model == &smoothObserverFrictionModel<JointCount>) {
-            const auto& f = *static_cast<const SmoothFrictionParamsFor<JointCount>*>(params.friction_user);
-            if (!f.coulomb_nm.allFinite() || (f.coulomb_nm.array() < 0.0).any() ||
-                !f.viscous_nms_rad.allFinite() || (f.viscous_nms_rad.array() < 0.0).any() ||
-                !f.max_compensation_nm.allFinite() || (f.max_compensation_nm.array() < 0.0).any() ||
-                !std::isfinite(f.compensation) || f.compensation <= 0.0 || f.compensation > 1.0 ||
-                !std::isfinite(f.smooth_width_rad_s) || f.smooth_width_rad_s <= 0.0 ||
-                !std::isfinite(f.observer_smooth_width_rad_s) || f.observer_smooth_width_rad_s <= 0.0) {
-                throw std::invalid_argument("Invalid smooth friction parameters");
             }
         }
     }

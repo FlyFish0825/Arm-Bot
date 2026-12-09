@@ -2,7 +2,9 @@
 // 负责命令行解析、离屏截图导出、交互窗口事件处理与固定步长仿真推进。
 #include "school_viewer.hpp"
 
+#ifndef GLFW_INCLUDE_NONE
 #define GLFW_INCLUDE_NONE
+#endif
 #include <GLFW/glfw3.h>
 
 #include <algorithm>
@@ -30,20 +32,23 @@ void printArray(const char* label, const std::array<double, N>& values) {
     std::cout << '\n';
 }
 
-// 功能：向终端打印当前双臂仿真状态，包括时间、关节位置/速度/加速度、上一步力矩、偏置力及左右末端位置。
+}  // namespace
+
+// 功能：向终端打印当前双臂仿真状态，包括时间、关节位置/速度/加速度、执行器输入、偏置力及左右末端位置。
 // 输入：
 //   arm - 双臂仿真对象引用。
 // 输出：无（打印结果到 std::cout）。
-void printState(school::SchoolArm& arm) {
+void printSchoolState(const school::SchoolArm& arm) {
     const auto state = arm.state();
     const auto bias = arm.bias();
     std::cout << std::fixed << std::setprecision(6) << "\nt = " << state.time << " s\n";
     printArray("q [rad]", state.q);
     printArray("dq [rad/s]", state.dq);
     printArray("ddq [rad/s^2]", state.ddq);
-    std::cout << "last torque [N m]";
+    std::cout << "motor input [N m]";
     for (int i = 0; i < school::kDof; ++i) {
-        std::cout << ' ' << arm.lastTorque()[i];
+        const int motor = mj_name2id(arm.model(), mjOBJ_ACTUATOR, school::kMotorNames[i]);
+        std::cout << ' ' << arm.data()->ctrl[motor];
     }
     std::cout << "\nbias C*dq+G [N m]";
     for (int i = 0; i < school::kDof; ++i) {
@@ -54,6 +59,8 @@ void printState(school::SchoolArm& arm) {
     std::cout << "\nleft  end XYZ [m] " << left.x() << ' ' << left.y() << ' ' << left.z();
     std::cout << "\nright end XYZ [m] " << right.x() << ' ' << right.y() << ' ' << right.z() << '\n';
 }
+
+namespace {
 
 // 功能：打印 MuJoCo 版本、仿真步长、14 轴关节名称/角度范围/力矩上限及初始状态（对应 --info 模式）。
 // 输入：
@@ -69,7 +76,7 @@ void printModel(school::SchoolArm& arm) {
                   << model->jnt_range[2 * joint + 1] << "] rad"
                   << "  torque limit +/-" << arm.torqueLimit()[i] << " N m\n";
     }
-    printState(arm);
+    printSchoolState(arm);
 }
 
 // GLFW 窗口回调共享的交互上下文结构体，绑定在 window user pointer 上。
@@ -98,7 +105,7 @@ void onKey(GLFWwindow* window, int key, int, int action, int) {
         case GLFW_KEY_R: input.arm.reset(); break;
         case GLFW_KEY_1: input.mode = Mode::Position; break;
         case GLFW_KEY_2: input.mode = Mode::Torque; break;
-        case GLFW_KEY_P: printState(input.arm); break;
+        case GLFW_KEY_P: printSchoolState(input.arm); break;
         default: break;
     }
 }
@@ -213,7 +220,7 @@ void runViewer(school::SchoolArm& arm, const char* preview, ControlStep control,
             // 窗口拖动/卡顿后将单帧追赶上限截断为 0.05 s，避免仿真雪崩。
             remaining += preview ? 1.6 : std::min(now - wall_time, 0.05);
             while (remaining >= arm.dt()) {
-                control(arm, input.mode);
+                control(arm, input.mode, false);
                 remaining -= arm.dt();
             }
         }
@@ -227,7 +234,7 @@ void runViewer(school::SchoolArm& arm, const char* preview, ControlStep control,
             // 先执行叠加回调（可向场景追加仅用于显示的几何体），再渲染并拼接 HUD 文本。
             std::string overlay_hud;
             if (overlay) {
-                overlay(arm, scene, overlay_hud);
+                overlay(arm, scene, overlay_hud, input.paused || arm.time() == 0.0);
             }
             mjr_render(viewport, &scene, &context);
 
@@ -278,23 +285,30 @@ void runViewer(school::SchoolArm& arm, const char* preview, ControlStep control,
 // 功能：解析命令行参数并调度执行信息打印、离屏截图预览或实时三维仿真窗口。
 // 输入：
 //   argc    - 命令行参数个数；
-//   argv    - 命令行参数数组：可选 [scene.xml] [--info | --preview out.ppm]；
+//   argv    - 命令行参数数组：[scene.xml] [--info | --preview out.ppm | --simple]；
 //   control - 每步仿真的用户控制回调；
 //   overlay - 可选的渲染叠加回调。
 // 输出：正常退出返回 0，出现错误或用法不合法时向 std::cerr 输出错误并返回 1。
 int showSchool(int argc, char** argv, ControlStep control, SceneOverlay overlay) {
     try {
-        const char* scene = argc > 1 ? argv[1] : ARM_SCENE_PATH;
-        const std::string mode = argc > 2 ? argv[2] : "";
+        int next = 1;  // 下一个待解析参数的位置，场景路径可以省略。
+        const char* scene = next < argc && argv[next][0] != '-' ? argv[next++] : ARM_SCENE_PATH;
+        const std::string mode = next < argc ? argv[next++] : "";
         school::SchoolArm arm(scene);
-        if (mode == "--info") {
+        if (mode == "--info" && next == argc) {
             printModel(arm);
-        } else if (mode == "--preview" && argc == 4) {
-            runViewer(arm, argv[3], control, overlay);
-        } else if (mode.empty()) {
+        } else if (mode == "--preview" && next == argc - 1) {
+            runViewer(arm, argv[next], control, overlay);
+        } else if (mode == "--simple" && next == argc) {
             runViewer(arm, nullptr, control, overlay);
+        } else if (mode.empty() && next == argc) {
+#ifdef ARM_MUJOCO_NATIVE_VIEWER
+            runNativeSchoolViewer(arm, scene, control, overlay);
+#else
+            runViewer(arm, nullptr, control, overlay);
+#endif
         } else {
-            throw std::runtime_error("Usage: arm_demo [scene.xml] [--info | --preview out.ppm]");
+            throw std::runtime_error("Usage: arm_demo [scene.xml] [--info | --preview out.ppm | --simple]");
         }
         return 0;
     } catch (const std::exception& error) {

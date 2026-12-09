@@ -139,28 +139,34 @@ void stepTorqueControl(school::SchoolArm& arm, const arm_ctrl::Pose& target, Lef
 school_collision::Monitor g_monitor;
 
 // 功能：渲染叠加回调：绘制胶囊包络与自碰撞状态文本（由 school_collision 模块提供）。
-void overlayCapsules(const school::SchoolArm&, mjvScene& scene, std::string& hud) {
+// 输入：arm - 当前双臂姿态；scene - 渲染场景；hud - 状态文字；refresh - 是否刷新暂停姿态的距离。
+// 输出：向场景添加显示几何体并追加状态文字。
+void overlayCapsules(const school::SchoolArm& arm, mjvScene& scene, std::string& hud, bool refresh) {
+    if (refresh) {
+        g_monitor.update(arm, false);
+    }
     g_monitor.overlay(scene, hud);
 }
 
-// 功能：控制回调：推进一拍位置/力矩控制，并更新一次自碰撞距离统计。
-// 输入：arm - 双臂仿真对象；mode - 当前控制模式。
+// 功能：控制回调：按位置、力矩或手动模式推进一拍，并更新自碰撞距离统计。
+// 输入：arm - 双臂仿真对象；mode - 当前控制模式；restart - 是否从界面改变的状态重新建立控制参考。
 // 输出：无。
-void control(school::SchoolArm& arm, Mode mode) {
+void control(school::SchoolArm& arm, Mode mode, bool restart) {
     const auto& home = leftModel().home();
     static ControlState state{home, home};
     const double time = arm.time();
-    if (time == 0.0) {
+    if (restart || time == 0.0) {
         state.position_active = false;
-        state.last_torque_ik_solution = home;
+        state.last_torque_ik_solution = arm.q().head<7>();
     }
 
-    const auto reference = circleReference(time);
-    if (mode == Mode::Position) {
-        stepPositionControl(arm, reference, state);
+    if (mode == Mode::Manual) {
+        arm.step();  // 使用 Control 面板写入的电机力矩。
+    } else if (mode == Mode::Position) {
+        stepPositionControl(arm, circleReference(time), state);
     } else {
         state.position_active = false;
-        stepTorqueControl(arm, reference.pose, state.last_torque_ik_solution);
+        stepTorqueControl(arm, circleReference(time).pose, state.last_torque_ik_solution);
     }
     g_monitor.update(arm);
 }
@@ -190,7 +196,7 @@ void printSummary() {
 }  // namespace
 
 // 功能：程序入口：启动带胶囊自碰撞可视化的双臂仿真。
-// 输入：argc/argv - 命令行参数（可选 [scene.xml] [--info | --preview out.ppm]）。
+// 输入：argc/argv - 命令行参数（可选 [scene.xml] [--info | --preview out.ppm | --simple]）。
 // 输出：正常退出返回 0；加载或运行异常返回 1。
 int main(int argc, char** argv) {
     const int result = showSchool(argc, argv, control, overlayCapsules);

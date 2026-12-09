@@ -49,27 +49,46 @@ VelocityQPForLayout<Layout, MaxContacts>::VelocityQPForLayout(double dt_s, const
 // 输出：合法且可行返回 true，否则返回 false。
 template <typename Layout, int MaxContacts>
 template <std::size_t Arm>
-bool VelocityQPForLayout<Layout, MaxContacts>::prepareArm(const Input& input, Result& result) {
+bool VelocityQPForLayout<Layout, MaxContacts>::prepareArm(const Input& input, Result& result, bool braking) {
     constexpr double regularization = 1e-4;  // 阻尼正则项 ε，防止奇异构型下 Hessian 奇异。
     constexpr int joints = jointCount<Arm>();
     constexpr int offset = jointOffset<Arm>();
     const auto& task = std::get<Arm>(input.arms);
     const auto& limits = std::get<Arm>(limits_);
-    if (!task.q.allFinite() || !task.J.allFinite() || !task.desired_twist.allFinite() ||
+    if (!task.q.allFinite() || (braking && !task.motion_bounds) ||
+        (!braking && (!task.J.allFinite() || !task.desired_twist.allFinite())) ||
         (task.locked && !task.known_dq.allFinite())) {
         return false;
     }
 
     // 1. 填入当前臂对应的 Hessian 对角块 JᵀJ + εI 与一次梯度项 -Jᵀ·twist。
     auto H_arm = H_.template block<joints, joints>(offset, offset);
-    H_arm.noalias() = task.J.transpose() * task.J;
-    H_arm.diagonal().array() += regularization;
-    f_.template segment<joints>(offset).noalias() = -task.J.transpose() * task.desired_twist;
+    if (braking) {
+        H_arm.setIdentity();
+        f_.template segment<joints>(offset).setZero();
+    } else {
+        H_arm.noalias() = task.J.transpose() * task.J;
+        H_arm.diagonal().array() += regularization;
+        f_.template segment<joints>(offset).noalias() = -task.J.transpose() * task.desired_twist;
+    }
 
     // 2. 将关节位置上下限 [q_min, q_max] 折算为单步速度边界，与 max_velocity 取交集。
     for (int j = 0; j < joints; ++j) {
-        const double lo = std::max(-limits.max_velocity[j], (limits.position_min[j] - task.q[j]) / dt_);
-        const double hi = std::min(limits.max_velocity[j], (limits.position_max[j] - task.q[j]) / dt_);
+        double lo = std::max(-limits.max_velocity[j], (limits.position_min[j] - task.q[j]) / dt_);
+        double hi = std::min(limits.max_velocity[j], (limits.position_max[j] - task.q[j]) / dt_);
+        if (task.motion_bounds) {
+            const auto& b = *task.motion_bounds;
+            if (!tightenMotionBounds(task.q[j], limits.position_min[j], limits.position_max[j],
+                    limits.max_acceleration[j], b.previous_dq[j], b.margin[j], b.brake_fraction, dt_, lo, hi)) {
+                return false;
+            }
+            if (braking) {
+                const double prev = b.previous_dq[j];
+                const double change = limits.max_acceleration[j] * b.brake_fraction * dt_;
+                lo = std::max({lo, prev - change, std::min(0.0, prev)});
+                hi = std::min({hi, prev + change, std::max(0.0, prev)});
+            }
+        }
         if (lo > hi || (task.locked && (task.known_dq[j] < lo || task.known_dq[j] > hi))) {
             result.status = VelocityQPStatus::Infeasible;
             return false;
@@ -84,12 +103,12 @@ bool VelocityQPForLayout<Layout, MaxContacts>::prepareArm(const Input& input, Re
 // 功能：组装全部机械臂任务、接触/避障不等式约束，调用 DAQP 求解并对解进行独立容差核对。
 // 输入/输出参数说明见 safety_velocity_qp.hpp 声明。
 template <typename Layout, int MaxContacts>
-auto VelocityQPForLayout<Layout, MaxContacts>::solve(const Input& input) -> Result {
+auto VelocityQPForLayout<Layout, MaxContacts>::solveImpl(const Input& input, bool braking) -> Result {
     constexpr double tolerance = 2e-6;  // 解向量硬/软约束后验校验容差。
     Result result;
     // 1. 校验附加约束数量并准备各臂目标矩阵与变量边界。
     if (input.contact_count > input.contacts.size() ||
-        !prepareArms(input, result, std::make_index_sequence<Layout::kArms>{}) ||
+        !prepareArms(input, result, braking, std::make_index_sequence<Layout::kArms>{}) ||
         !H_.allFinite() || !f_.allFinite()) {
         return result;
     }

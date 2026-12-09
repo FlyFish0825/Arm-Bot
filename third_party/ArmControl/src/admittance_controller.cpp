@@ -1,6 +1,8 @@
 // 6 维各向异性导纳控制器实现：
 // 半隐式欧拉积分 + 逐轴速度限幅 + 漂移限幅（牵引绳）+ 冻结/恢复；全程定长 Eigen 运算，零堆分配。
 #include "arm_ctrl/control/admittance_controller.hpp"
+#include "arm_ctrl/control/admittance_gains.hpp"
+#include "arm_ctrl/control/detail/admittance_pullback_impl.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -18,18 +20,6 @@ Eigen::Matrix3d expRot(const Eigen::Vector3d& r) {
         return Eigen::Matrix3d::Identity();
     }
     return Eigen::AngleAxisd(angle, r / angle).toRotationMatrix();
-}
-
-// 功能：旋转矩阵 -> 转动向量（轴角，世界系）；转角趋零时返回零向量。
-// 输入：R - 相对旋转矩阵。
-// 输出：对应的转动向量 [rad]。
-Eigen::Vector3d rotationVector(const Eigen::Matrix3d& R) {
-    const Eigen::AngleAxisd aa(R);
-    const double angle = aa.angle();
-    if (angle < 1e-12) {
-        return Eigen::Vector3d::Zero();
-    }
-    return angle * aa.axis();
 }
 
 // 功能：把平移或转动向量限制在球内，并移除边界处向外的积分速度。
@@ -63,30 +53,15 @@ Eigen::Vector3d rotationVelocity(const Eigen::Matrix3d& dR, double dt) {
 
 // 功能：校验导纳参数并抛异常，规则见头文件。
 void AdmittanceController::validate(const AdmittanceParams& params) {
-    if (!params.M.allFinite() || !params.D.allFinite() || !params.K.allFinite() ||
-        (params.M.array() <= 0.0).any() || (params.D.array() < 0.0).any() ||
-        (params.K.array() < 0.0).any()) {
+    if (!validAdmittanceGains(params.M, params.D, params.K, params.dt_s)) {
         throw std::invalid_argument("Invalid admittance gains (M/D/K)");
     }
     if (!std::isfinite(params.dt_s) || params.dt_s <= 0.0 ||
         !std::isfinite(params.max_vel_trans) || params.max_vel_trans <= 0.0 ||
         !std::isfinite(params.max_vel_rot) || params.max_vel_rot <= 0.0 ||
         !std::isfinite(params.leash_trans) || params.leash_trans < 0.0 ||
-        !std::isfinite(params.leash_rot) || params.leash_rot < 0.0 ||
-        !std::isfinite(params.pullback_gain) || params.pullback_gain < 0.0 ||
-        !std::isfinite(params.pullback_vel_trans) || params.pullback_vel_trans < 0.0 ||
-        !std::isfinite(params.pullback_vel_rot) || params.pullback_vel_rot < 0.0 ||
-        !std::isfinite(params.lag_freeze_trans) || params.lag_freeze_trans < 0.0 ||
-        !std::isfinite(params.lag_freeze_rot) || params.lag_freeze_rot < 0.0 ||
-        !std::isfinite(params.lag_freeze_time_s) || params.lag_freeze_time_s < 0.0) {
+        !std::isfinite(params.leash_rot) || params.leash_rot < 0.0) {
         throw std::invalid_argument("Invalid admittance period or limits");
-    }
-    // 单轴自由响应的离散稳定边界为 K·dt²/M + 2D·dt/M = 4，等号处也会持续交替振荡。
-    const long double dt = params.dt_s;
-    for (int axis = 0; axis < 6; ++axis) {
-        if (dt * (params.K[axis] * dt + 2.0L * params.D[axis]) / params.M[axis] >= 4.0L) {
-            throw std::invalid_argument("Admittance gains exceed the integration stability limit");
-        }
     }
 }
 
@@ -104,7 +79,6 @@ bool AdmittanceController::reset(const Pose& current_tool_pose_in_world) {
     x_.setZero();
     v_.setZero();
     output_twist_.setZero();
-    lag_exceed_time_ = 0.0;
     ready_ = true;
     frozen_ = false;
     return true;
@@ -136,10 +110,21 @@ void AdmittanceController::composeTarget(Pose& out) const {
     out.translation() = base_.translation() + x_.head<3>();
 }
 
-// 功能：单拍推进的公共实现（半隐式欧拉 + 速度/漂移限幅 + 可选虚拟状态回拉），详见头文件。
-AdmittanceStatus AdmittanceController::updateImpl(const WrenchVec& wrench_world,
-                                                  const Pose* feasible,
-                                                  Pose& target_tool_pose_out, TwistVec& twist_out) {
+// 功能：单拍推进（半隐式欧拉 + 速度/漂移限幅），详见头文件。
+AdmittanceStatus AdmittanceController::update(const WrenchVec& wrench_world,
+                                              Pose& target_tool_pose_out, TwistVec& twist_out) {
+    return advance(wrench_world, nullptr, target_tool_pose_out, twist_out);
+}
+
+// 功能：带可行状态反馈推进一拍；输入时序、输出及失败行为见公开接口。
+AdmittanceStatus AdmittanceController::updateWithFeedback(const WrenchVec& wrench_world,
+        const AdmittancePullback& feedback, Pose& target_tool_pose_out, TwistVec& twist_out) {
+    return advance(wrench_world, &feedback, target_tool_pose_out, twist_out);
+}
+
+// 功能：在局部候选上积分、投影和限幅；输入为世界系广义力及可选反馈，成功后提交位姿与旋量。
+AdmittanceStatus AdmittanceController::advance(const WrenchVec& wrench_world, const AdmittancePullback* feedback,
+                                               Pose& target_tool_pose_out, TwistVec& twist_out) {
     if (!ready_) {
         return AdmittanceStatus::NotReady;
     }
@@ -156,9 +141,12 @@ AdmittanceStatus AdmittanceController::updateImpl(const WrenchVec& wrench_world,
     // 不写成员也不写调用方输出，保证下一拍从上一拍的有效状态继续。
     // 1) 半隐式欧拉：v_next = v + (F - D·v - K·x)·M⁻¹·dt
     TwistVec v_next = v_;
-    v_next += (wrench_world - params_.D.cwiseProduct(v_next) - params_.K.cwiseProduct(x_))
-                  .cwiseQuotient(params_.M) *
-              params_.dt_s;
+    if (feedback && feedback->suspend_dynamics) {
+        v_next.setZero();
+    } else {
+        v_next += (wrench_world - params_.D.cwiseProduct(v_next) - params_.K.cwiseProduct(x_))
+                      .cwiseQuotient(params_.M) * params_.dt_s;
+    }
     if (!v_next.allFinite()) {
         return AdmittanceStatus::InvalidInput;  // 积分溢出：状态与输出保持上一拍
     }
@@ -179,69 +167,17 @@ AdmittanceStatus AdmittanceController::updateImpl(const WrenchVec& wrench_world,
         v_next.tail<3>() *= params_.max_vel_rot;
     }
 
-    // 3) 位置积分。
+    // 3) 位置积分并施加漂移限幅（牵引绳）；输出旋量如实反映本拍位姿变化。
+    TwistVec twist_next = v_next;  // 积分步进速度；可选回拉只在本拍叠加，不积成下一拍的动量。
+    if (feedback && !detail::pullbackStep(*feedback, base_, x_, drift_rotation_, params_.dt_s,
+            params_.max_vel_trans, params_.max_vel_rot, v_next, twist_next)) {
+        return AdmittanceStatus::InvalidInput;
+    }
     Vec6 x_next = x_;
-    x_next += v_next * params_.dt_s;
+    x_next += twist_next * params_.dt_s;
     if (!x_next.allFinite()) {
         return AdmittanceStatus::InvalidInput;  // 位移积分溢出：整拍回滚
     }
-
-    // 4) 虚拟状态回拉（可选）：对比候选目标与可实现参考位姿，滞后超限时把虚拟状态拉回并清除向外速度，
-    //    避免安全约束/奇异位形下虚拟目标持续累积；滞后计时在提交阶段才写入成员。
-    bool pullback_applied = false;
-    bool lag_exceeded = false;
-    if (feasible != nullptr && params_.pullback_gain > 0.0) {
-        if (!feasible->matrix().allFinite()) {
-            return AdmittanceStatus::InvalidInput;
-        }
-        // 滞后 e_lag = X_virtual − X_feasible：平移取位置差，转动取相对旋转的转动向量。
-        const Eigen::Matrix3d candidate_rotation = expRot(x_next.tail<3>()) * base_.linear();
-        const Eigen::Vector3d lag_translation =
-            (base_.translation() + x_next.head<3>()) - feasible->translation();
-        const Eigen::Vector3d lag_rotation =
-            rotationVector(candidate_rotation * feasible->rotation().transpose());
-        const double lag_trans_norm = lag_translation.stableNorm();
-        const double lag_rot_norm = lag_rotation.stableNorm();
-        lag_exceeded = (params_.lag_freeze_trans > 0.0 && lag_trans_norm > params_.lag_freeze_trans) ||
-                       (params_.lag_freeze_rot > 0.0 && lag_rot_norm > params_.lag_freeze_rot);
-        if (lag_exceeded) {
-            // 回拉速度 = 增益 × 滞后，按回拉速度上限限幅；沿滞后反方向修正候选漂移。
-            Eigen::Vector3d pull_translation = params_.pullback_gain * lag_translation;
-            const double pull_trans_norm = pull_translation.stableNorm();
-            if (pull_trans_norm > params_.pullback_vel_trans && pull_trans_norm > 0.0) {
-                pull_translation *= params_.pullback_vel_trans / pull_trans_norm;
-            }
-            Eigen::Vector3d pull_rotation = params_.pullback_gain * lag_rotation;
-            const double pull_rot_norm = pull_rotation.stableNorm();
-            if (pull_rot_norm > params_.pullback_vel_rot && pull_rot_norm > 0.0) {
-                pull_rotation *= params_.pullback_vel_rot / pull_rot_norm;
-            }
-            x_next.head<3>() -= pull_translation * params_.dt_s;
-            x_next.tail<3>() -= pull_rotation * params_.dt_s;
-            // 清除继续远离可实现参考的速度分量，保留切向滑动与回程分量。
-            if (lag_trans_norm > 0.0) {
-                const Eigen::Vector3d normal = lag_translation / lag_trans_norm;
-                const double outward = v_next.head<3>().dot(normal);
-                if (outward > 0.0) {
-                    v_next.head<3>() -= outward * normal;
-                }
-            }
-            if (lag_rot_norm > 0.0) {
-                const Eigen::Vector3d normal = lag_rotation / lag_rot_norm;
-                const double outward = v_next.tail<3>().dot(normal);
-                if (outward > 0.0) {
-                    v_next.tail<3>() -= outward * normal;
-                }
-            }
-            pullback_applied = true;
-            if (!x_next.allFinite() || !v_next.allFinite()) {
-                return AdmittanceStatus::InvalidInput;
-            }
-        }
-    }
-    const double lag_exceed_next = lag_exceeded ? lag_exceed_time_ + params_.dt_s : 0.0;
-
-    // 5) 施加漂移限幅（牵引绳）。
     const Eigen::Vector3d previous_translation = x_.head<3>();  // 上一拍世界系平移漂移 [m]。
     const int trans_clip = applyLeash(params_.leash_trans, x_next.head<3>(), v_next.head<3>());
     const int rot_clip = applyLeash(params_.leash_rot, x_next.tail<3>(), v_next.tail<3>());
@@ -250,16 +186,15 @@ AdmittanceStatus AdmittanceController::updateImpl(const WrenchVec& wrench_world,
     }
     const bool trans_clipped = trans_clip > 0;
     const bool rot_clipped = rot_clip > 0;
-
-    // 6) 输出旋量如实反映本拍位姿变化：平移取实际位移/周期；
-    //    R新·R旧ᵀ 给出本拍绕世界系的实际旋转（右乘的基准姿态在相对旋转中抵消）。
-    TwistVec twist_next;
-    twist_next.head<3>() = (x_next.head<3>() - previous_translation) / params_.dt_s;
+    if (trans_clipped) {
+        twist_next.head<3>() = (x_next.head<3>() - previous_translation) / params_.dt_s;
+    }
+    // R新·R旧ᵀ 给出本拍绕世界系的实际旋转；右乘的基准姿态在相对旋转中抵消。
     const Eigen::Matrix3d next_rotation = expRot(x_next.tail<3>());
     twist_next.tail<3>() =
         rotationVelocity(next_rotation * drift_rotation_.transpose(), params_.dt_s);
 
-    // 7) 最终位姿与旋量的有限性检查；全部通过后才提交候选状态与输出。
+    // 4) 最终位姿与旋量的有限性检查；全部通过后才提交候选状态与输出。
     Pose target_next;
     target_next.linear() = next_rotation * base_.linear();
     target_next.translation() = base_.translation() + x_next.head<3>();
@@ -271,35 +206,9 @@ AdmittanceStatus AdmittanceController::updateImpl(const WrenchVec& wrench_world,
     x_ = x_next;
     drift_rotation_ = next_rotation;
     output_twist_ = twist_next;
-    lag_exceed_time_ = lag_exceed_next;
     target_tool_pose_out = target_next;
     twist_out = twist_next;
-
-    // 8) 滞后持续超限达到阈值：冻结积分（输出本拍已修正的目标，旋量清零），由上层 resume() 恢复。
-    if (lag_exceeded && params_.lag_freeze_time_s > 0.0 &&
-        lag_exceed_time_ >= params_.lag_freeze_time_s) {
-        frozen_ = true;
-        v_.setZero();
-        output_twist_.setZero();
-        twist_out.setZero();
-        return AdmittanceStatus::Frozen;
-    }
-    if (trans_clipped || rot_clipped) {
-        return AdmittanceStatus::Leashed;
-    }
-    return pullback_applied ? AdmittanceStatus::Pullback : AdmittanceStatus::Ok;
-}
-
-// 功能：单拍推进（不启用回拉），详见头文件。
-AdmittanceStatus AdmittanceController::update(const WrenchVec& wrench_world,
-                                              Pose& target_tool_pose_out, TwistVec& twist_out) {
-    return updateImpl(wrench_world, nullptr, target_tool_pose_out, twist_out);
-}
-
-// 功能：单拍推进并按可行参考位姿回拉虚拟状态，详见头文件。
-AdmittanceStatus AdmittanceController::update(const WrenchVec& wrench_world, const Pose& feasible_pose,
-                                              Pose& target_tool_pose_out, TwistVec& twist_out) {
-    return updateImpl(wrench_world, &feasible_pose, target_tool_pose_out, twist_out);
+    return (trans_clipped || rot_clipped) ? AdmittanceStatus::Leashed : AdmittanceStatus::Ok;
 }
 
 }  // namespace arm_ctrl

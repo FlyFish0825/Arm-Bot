@@ -40,4 +40,10 @@
     <motor name="motor_right_arm_joint6" joint="right_arm_joint6" ctrlrange="-80 80"/>
     <motor name="motor_right_arm_joint7" joint="right_arm_joint7" ctrlrange="-80 80"/>
   </actuator>
+
+  <!-- 读取左右第 7 连杆坐标系原点的世界系位置 [m]，与项目 HUD 的末端参考点一致。 -->
+  <sensor>
+    <framepos name="left_end_xyz" objtype="xbody" objname="left_arm_link7"/>
+    <framepos name="right_end_xyz" objtype="xbody" objname="right_arm_link7"/>
+  </sensor>
 </mujoco>

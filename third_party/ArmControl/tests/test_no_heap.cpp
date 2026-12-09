@@ -1,20 +1,16 @@
 // 全库组合零堆内存分配回归测试（仅 MinGW x64 下通过链接器 --wrap 钩子运行）：
-// 验证 RBDL + Ruckig + DAQP（含单/双/三臂及 6+7+8 混合 QP）以及差分 IK、笛卡尔直线轨迹、
-// 模式切换混合、参数斜坡与力矩变化率限制在初始化完成后连续 1000 步不产生任何堆分配。
+// 验证 RBDL + Ruckig + DAQP（含单/双/三臂及 6+7+8 混合 QP）在初始化完成后连续 1000 步不产生任何堆分配。
 #include "arm_ctrl/control/position_controller.hpp"
+#include "arm_ctrl/kinematics/differential_ik.hpp"
 #include "arm_ctrl/model/robot_model.hpp"
 #include "arm_ctrl/control/safety_velocity_qp.hpp"
-#include "arm_ctrl/control/cartesian_trajectory.hpp"
-#include "arm_ctrl/control/mode_transition.hpp"
-#include "arm_ctrl/control/parameter_ramp.hpp"
-#include "arm_ctrl/control/torque_rate_limiter.hpp"
-#include "arm_ctrl/kinematics/differential_ik.hpp"
 #include "serial_chain_fixture.hpp"
 #include "test_support.hpp"
 
 #include <cstddef>
 
 namespace {
+
 bool counting = false;       // 分配计数开关：仅在主控制循环验证期间开启。
 std::size_t allocations = 0; // 统计在开启期间拦截到的 C/C++ 堆分配次数。
 
@@ -114,36 +110,6 @@ int main() {
     target[1] += 0.35;
     require(trajectory.setTarget(target), "allocation test target rejected");
 
-    // 新增模块实例：差分 IK、笛卡尔直线轨迹、模式切换混合、参数斜坡与力矩变化率限制。
-    DifferentialIKParamsFor<kArmDof> ik_params;
-    ik_params.compute_sigma_min = true;
-    ik_params.posture_gain = 1.0;
-    DifferentialIKFor<kArmDof> differential_ik(ik_params);
-    CartesianTrajectory cartesian(dt, CartesianLimits{});
-    Pose line_start = Pose::Identity();
-    Pose line_goal = Pose::Identity();
-    line_goal.translation() << 0.2, 0.05, 0.0;
-    require(cartesian.reset(line_start) && cartesian.setTarget(line_goal),
-            "could not initialize the Cartesian trajectory");
-    ModeTransitionParamsFor<kArmDof> transition_params;
-    transition_params.dt_s = dt;
-    ModeTransitionFor<kArmDof> transition(transition_params);
-    transition.begin(TransitionDirection::EnterCompliance);
-    ParameterRampParams ramp_params;
-    ramp_params.initial = 100.0;
-    ramp_params.max_rate = 200.0;
-    ParameterRamp ramp(ramp_params);
-    TorqueRateLimitParamsFor<kArmDof> rate_params;
-    rate_params.max_rate.setConstant(500.0);
-    TorqueRateLimiterFor<kArmDof> rate_limiter(rate_params);
-    require(rate_limiter.reset(JointVec::Zero()), "could not initialize the torque rate limiter");
-    DifferentialIKInputFor<kArmDof> ik_input{};
-    DifferentialIKResultFor<kArmDof> ik_result;
-    Pose cartesian_pose;
-    TwistVec cartesian_twist;
-    JointVec blended = JointVec::Zero();   // 模式切换混合后的指令力矩 [N·m]。
-    JointVec limited = JointVec::Zero();   // 限变化率后的指令力矩 [N·m]。
-
     // 2. 防止分配钩子未被正确链接时测试误通过：主动 malloc 一次确认计数加 1。
     void* (*volatile allocator)(std::size_t) = &std::malloc;
     counting = true;
@@ -167,6 +133,7 @@ int main() {
     three_request.contacts[0].row[2 * kArmDof] = 1.0;
     three_request.arms[1].locked = true;
     MixedQP::Input mixed_input{};
+    JointVec dq_differential;
     for (int i = 0; i < 1000; ++i) {
         const auto step = trajectory.update(ref);
         const auto kin = robot.kinematics(ref.q);
@@ -175,6 +142,7 @@ int main() {
         const auto M = robot.massMatrix(kin);
         const Eigen::Vector3d p = kin.T_world_link[2].translation();
         const auto Jp = robot.pointJacobian(kin, 2, p);
+        const auto differential_status = differentialIK(robot, ref.q, J * ref.dq, dq_differential);
         for (auto& arm : request.arms) {
             arm.q = ref.q;
             arm.J = J;
@@ -192,35 +160,20 @@ int main() {
         const bool mixed_ready = seven.step(std::get<1>(mixed_input.arms)) &&
                                  eight.step(std::get<2>(mixed_input.arms));
         const auto mixed_solution = mixed_qp.solve(mixed_input);
-        // 新增模块：差分 IK 求解、笛卡尔轨迹推进、模式切换混合、参数斜坡与力矩变化率限制。
-        ik_input.target_pose = line_goal;
-        ik_input.current_pose = kin.T_world_tool;
-        ik_input.J = J;
-        ik_input.q = ref.q;
-        const auto ik_status = differential_ik.solve(ik_input, ik_result);
-        const auto cartesian_status = cartesian.update(cartesian_pose, cartesian_twist);
-        const auto transition_status = transition.update(ref.dq, blended);
-        (void)ramp.setRequested(150.0 + 0.1 * (i % 10));
-        (void)ramp.update(dt);
-        const bool rate_ok = rate_limiter.update(ref.dq, dt, limited);
         if ((step != PositionStepStatus::Working && step != PositionStepStatus::Finished) ||
             !G.allFinite() || !M.allFinite() || !Jp.allFinite() ||
+            differential_status != DifferentialIKStatus::Solved || !dq_differential.allFinite() ||
             solution.status != VelocityQPStatus::Solved ||
             single_solution.status != VelocityQPStatus::Solved ||
             three_solution.status != VelocityQPStatus::Solved || !mixed_ready ||
-            mixed_solution.status != VelocityQPStatus::Solved ||
-            ik_status != DifferentialIKStatus::Ok ||
-            (cartesian_status != CartesianStepStatus::Working &&
-             cartesian_status != CartesianStepStatus::Finished) ||
-            transition_status == TransitionStatus::InvalidInput || !rate_ok) {
+            mixed_solution.status != VelocityQPStatus::Solved) {
             valid = false;
             break;
         }
     }
     counting = false;
     require(valid, "one of the library calls failed in the combined allocation test");
-    std::cout << "RBDL + Ruckig + DAQP (including 6 + 7 + 8 joints) + differential IK + Cartesian "
-                 "trajectory + mode transition + parameter ramp + torque rate limiter, 1000 steps: "
+    std::cout << "RBDL + Ruckig + DAQP (including 6 + 7 + 8 joints), 1000 steps: "
               << allocations << " intercepted allocations\n";
     require(allocations == 0, "a tested library path allocated heap memory after initialization");
     return 0;

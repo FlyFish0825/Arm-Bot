@@ -6,6 +6,7 @@
 #pragma once
 
 #include "arm_ctrl/ctrl_types.hpp"
+#include "arm_ctrl/control/admittance_pullback.hpp"
 
 namespace arm_ctrl {
 
@@ -20,20 +21,12 @@ struct AdmittanceParams {
     double max_vel_rot = 0.5;      // 转动速度限幅 [rad/s]；须 > 0。
     double leash_trans = 0.0;      // 平移漂移限幅（牵引绳）[m]；0 表示不限。
     double leash_rot = 0.0;        // 转动漂移限幅 [rad]；0 表示不限。
-    // ---- 虚拟状态回拉（需调用带可行参考位姿的 update 重载才生效）----
-    double pullback_gain = 0.0;       // 回拉增益 [1/s]；0 表示关闭回拉。
-    double pullback_vel_trans = 0.05; // 平移回拉速度上限 [m/s]；须 >= 0。
-    double pullback_vel_rot = 0.2;    // 转动回拉速度上限 [rad/s]；须 >= 0。
-    double lag_freeze_trans = 0.02;   // 平移滞后冻结阈值 [m]；0 表示不因平移滞后冻结。
-    double lag_freeze_rot = 0.0;      // 转动滞后冻结阈值 [rad]；0 表示不因转动滞后冻结。
-    double lag_freeze_time_s = 0.5;   // 滞后持续超限多久后冻结积分 [s]；须 >= 0，0 表示不冻结。
 };
 
 // 单拍 update 的返回状态。
 enum class AdmittanceStatus {
     Ok,            // 正常更新，目标位姿有效。
     Leashed,       // 本拍漂移触发限幅（目标位姿仍有效，已被裁到限幅内）。
-    Pullback,      // 本拍虚拟状态因滞后被回拉修正（目标位姿仍有效）。
     Frozen,        // 已冻结：导纳状态不更新，输出保持冻结时目标，旋量为零。
     NotReady,      // 尚未成功调用 reset()，本次未更新。
     InvalidInput   // 输入含非有限值，本次未更新（状态保持上一拍）。
@@ -59,7 +52,7 @@ public:
     // 输出：无；参数非法时抛出 std::invalid_argument（原参数保持不变）。
     void setGains(const AdmittanceParams& params);
 
-    // 功能：推进一个控制周期，由外力计算目标工具位姿与笛卡尔旋量（不启用回拉）。
+    // 功能：推进一个控制周期，由外力计算目标工具位姿与笛卡尔旋量。
     // 输入：wrench_world - 世界系 6 维广义外扰：[力 N; 力矩 N·m]（导纳模型输入）。
     // 输出：
     //   target_tool_pose_out - 目标工具位姿（NotReady/InvalidInput 时不写入）。
@@ -72,17 +65,11 @@ public:
     AdmittanceStatus update(const WrenchVec& wrench_world, Pose& target_tool_pose_out,
                             TwistVec& twist_out);
 
-    // 功能：推进一个控制周期，并按"可实现参考位姿"回拉虚拟状态（用于安全 QP/差分 IK 限制运动时）。
-    //   每拍计算滞后 e_lag = X_virtual − feasible（平移 [m] 与转动向量 [rad]）；
-    //   滞后超过 lag_freeze_trans / lag_freeze_rot 时，按 pullback_gain 与回拉速度上限把虚拟状态
-    //   拉回可行参考，并清除继续远离可行参考的速度分量；持续超限 lag_freeze_time_s 后冻结积分。
-    // 输入：
-    //   wrench_world  - 世界系 6 维广义外扰：[力 N; 力矩 N·m]；
-    //   feasible_pose - 可实现参考工具位姿（世界系，如 FK(q_ref) 或安全 QP 修正后的位姿）。
-    // 输出：与不带 feasible_pose 的 update 相同；本拍发生回拉时返回 Pullback，持续超限冻结时返回 Frozen。
-    //       feasible_pose 含非有限值时返回 InvalidInput（状态与输出保持上一拍）。
-    AdmittanceStatus update(const WrenchVec& wrench_world, const Pose& feasible_pose,
-                            Pose& target_tool_pose_out, TwistVec& twist_out);
+    // 功能：在本拍积分中加入可行参考回拉，限制虚拟目标领先受约束参考的距离。
+    // 输入：wrench_world 为世界系外力/力矩；feedback 使用本拍开始时的可行工具位姿。
+    // 输出：target_tool_pose_out、twist_out 及返回状态同 update；冻结时保持目标，失败时整拍不写入。
+    AdmittanceStatus updateWithFeedback(const WrenchVec& wrench_world, const AdmittancePullback& feedback,
+                                        Pose& target_tool_pose_out, TwistVec& twist_out);
 
     // 功能：冻结导纳（失败兜底用）：停止积分，输出保持冻结时目标；速度清零。
     void freeze();
@@ -100,17 +87,15 @@ public:
     const TwistVec& velocity() const { return output_twist_; }
     // 功能：返回 reset 时记录的基准工具位姿，只读。
     const Pose& basePose() const { return base_; }
-    // 功能：返回滞后持续超限的累计时间 [s]（未超限时为 0），供诊断与日志使用。
-    double lagExceedTime() const { return lag_exceed_time_; }
 
 private:
+    // 功能：共用单拍积分与提交路径。feedback 为空表示自由导纳；其余输入输出与 update 相同。
+    AdmittanceStatus advance(const WrenchVec& wrench_world, const AdmittancePullback* feedback,
+                             Pose& target_tool_pose_out, TwistVec& twist_out);
     // 功能：参数合法性校验，非法时抛出 std::invalid_argument。
     static void validate(const AdmittanceParams& params);
     // 功能：按当前漂移与基准位姿组合目标工具位姿。
     void composeTarget(Pose& out) const;
-    // 功能：单拍推进的公共实现；feasible 为空指针时不启用回拉。
-    AdmittanceStatus updateImpl(const WrenchVec& wrench_world, const Pose* feasible,
-                                Pose& target_tool_pose_out, TwistVec& twist_out);
 
     AdmittanceParams params_;                 // 当前生效参数（增益 + 限幅）。
     Pose base_;                               // 基准工具位姿（世界系）。
@@ -118,7 +103,6 @@ private:
     Eigen::Matrix3d drift_rotation_ = Eigen::Matrix3d::Identity(); // 上一目标的世界系漂移旋转，复位时为单位阵。
     TwistVec v_ = TwistVec::Zero();           // 平移和转动向量变化率 [m/s, rad/s]；到达各自边界时移除向外分量。
     TwistVec output_twist_ = TwistVec::Zero(); // 对外的世界系旋量：[本拍平均线速度 m/s; 转动速度 rad/s]。
-    double lag_exceed_time_ = 0.0;            // 滞后持续超限的累计时间 [s]。
     bool ready_ = false;                      // 是否已成功 reset。
     bool frozen_ = false;                     // 是否处于冻结状态。
 };

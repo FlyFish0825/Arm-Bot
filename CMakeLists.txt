@@ -7,6 +7,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # 关闭此选项即可在没有仿真 SDK 的环境中配置和构建。
 option(ARM_BUILD_SIMULATION "Build the MuJoCo viewer and simulation demo" ON)
+option(ARM_MUJOCO_NATIVE_VIEWER "Use the official MuJoCo Simulate interface" ON)
 
 # 第三方库统一安装在 C:\coding\env，各包都从这些前缀目录查找。
 set(ARM_ENV_ROOT "C:/coding/env" CACHE PATH
@@ -170,7 +171,46 @@ set_target_properties(collision_demo PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "$<1:${CMAKE_CURRENT_BINARY_DIR}>"
 )
 
-# 自碰撞监控验证程序：合成胶囊数学自检、脚本位姿逼近、阈值预警与单拍耗时统计。
+# 复用同一份 MuJoCo SDK 中的官方查看器源码与 DLL。上游使用 LodePNG 保存截图。
+if(ARM_MUJOCO_NATIVE_VIEWER)
+    set(MUJOCO_SIMULATE_DIR "${MUJOCO_ROOT}/simulate")
+    if(NOT EXISTS "${MUJOCO_SIMULATE_DIR}/simulate.cc")
+        message(FATAL_ERROR "MuJoCo Simulate sources are required. Use the MuJoCo 4.0.1 SDK or set ARM_MUJOCO_NATIVE_VIEWER=OFF.")
+    endif()
+
+    include(FetchContent)
+    if(POLICY CMP0135)
+        cmake_policy(SET CMP0135 NEW)
+    endif()
+    FetchContent_Declare(lodepng
+        URL https://codeload.github.com/lvandeve/lodepng/tar.gz/22561883dd63fd1850f18e1f6adac321e4f609b0
+        URL_HASH SHA256=f18bb3b6fb7e0cf8500fd84a46d9047b609a346be2e21609d20893d547182830
+    )
+    FetchContent_MakeAvailable(lodepng)
+
+    add_library(mujoco_simulate_ui STATIC
+        "${MUJOCO_SIMULATE_DIR}/simulate.cc"
+        "${MUJOCO_SIMULATE_DIR}/platform_ui_adapter.cc"
+        "${MUJOCO_SIMULATE_DIR}/glfw_adapter.cc"
+        "${MUJOCO_SIMULATE_DIR}/glfw_dispatch.cc"
+        "${lodepng_SOURCE_DIR}/lodepng.cpp"
+    )
+    target_compile_features(mujoco_simulate_ui PUBLIC cxx_std_17)
+    target_compile_definitions(mujoco_simulate_ui PUBLIC GLFW_INCLUDE_NONE)
+    target_include_directories(mujoco_simulate_ui SYSTEM PUBLIC
+        "${MUJOCO_SIMULATE_DIR}" "${MUJOCO_ROOT}/include" "${GLFW_ROOT}/include"
+    )
+    target_include_directories(mujoco_simulate_ui SYSTEM PRIVATE "${lodepng_SOURCE_DIR}")
+    target_link_libraries(mujoco_simulate_ui PUBLIC "${MUJOCO_LINK}" "${GLFW_LINK}")
+
+    foreach(demo IN ITEMS arm_demo collision_demo)
+        target_sources(${demo} PRIVATE src/support/school_native_viewer.cpp)
+        target_compile_definitions(${demo} PRIVATE ARM_MUJOCO_NATIVE_VIEWER)
+        target_link_libraries(${demo} PRIVATE mujoco_simulate_ui)
+    endforeach()
+endif()
+
+# 自碰撞监控验证程序：胶囊距离、相邻间隙、非相邻碰撞与单拍耗时。
 add_executable(self_collision_test)
 target_sources(self_collision_test PRIVATE
     tests/self_collision_test.cpp
@@ -180,15 +220,12 @@ target_sources(self_collision_test PRIVATE
 target_compile_features(self_collision_test PRIVATE c_std_11 cxx_std_17)
 target_compile_definitions(self_collision_test PRIVATE
     ARM_SCENE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/models/school/scene.xml"
-    ARM_URDF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/models/school/school.urdf"
 )
 target_include_directories(self_collision_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_include_directories(self_collision_test SYSTEM PRIVATE "${MUJOCO_ROOT}/include")
 target_link_libraries(self_collision_test PRIVATE
     "${MUJOCO_LINK}"
     Eigen3::Eigen
-    arm_ctrl::core
-    arm_ctrl::urdf
 )
 if(MSVC)
     target_compile_options(self_collision_test PRIVATE /W4)

@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>碰撞几何工作台</title>
+<style>/* WORKBENCH_CSS */</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="identity"><span class="brand-mark" aria-hidden="true">◒</span><div><h1>碰撞几何工作台</h1><div class="project-name" id="modelName">学校双臂装配</div></div></div>
+  <div class="file-actions">
+    <button id="openModel" title="把 STL、OBJ、GLB 或自包含 glTF 用作主模型">导入模型</button>
+    <button id="openProject" title="读取已保存的工作台项目">打开项目</button>
+    <button id="saveProject" title="Ctrl+S">保存项目</button>
+    <button id="exportGlb" class="primary" title="把主模型和命名标记几何一起导出">导出成品 GLB</button>
+    <button id="exportXml" title="导出学校双臂的 MuJoCo 场景">导出 MuJoCo</button>
+    <button id="helpButton" class="quiet" title="操作帮助" aria-label="操作帮助">?</button>
+    <input id="projectInput" type="file" accept=".json,application/json" hidden>
+  </div>
+</header>
+<nav class="toolbar" aria-label="建模工具">
+  <div class="tool-group" aria-label="形状">
+    <button class="tool" data-tool="select"><span class="tool-symbol" aria-hidden="true">⌖</span><span>选择</span></button>
+    <button class="tool" data-tool="capsule"><span class="glyph capsule" aria-hidden="true"></span><span>胶囊</span></button>
+    <button class="tool" data-tool="cylinder"><span class="glyph cylinder" aria-hidden="true"></span><span>圆柱</span></button>
+    <button class="tool" data-tool="sphere"><span class="glyph sphere" aria-hidden="true"></span><span>球体</span></button>
+    <button class="tool" data-tool="box"><span class="glyph box" aria-hidden="true"></span><span>盒体</span></button>
+  </div>
+  <div class="tool-group actions">
+    <button id="undo" title="Ctrl+Z" aria-label="撤销">↶ <span>撤销</span></button>
+    <button id="redo" title="Ctrl+Y" aria-label="重做">↷ <span>重做</span></button>
+    <button id="duplicate" title="Ctrl+D">复制</button>
+    <button id="remove" title="Delete">删除</button>
+  </div>
+  <div class="tool-group scene-tools">
+    <label class="check"><input id="showModel" type="checkbox" checked> 模型</label>
+    <label class="check"><input id="ghostModel" type="checkbox" checked> 参考透明</label>
+    <label class="check"><input id="showShapes" type="checkbox" checked> 包络</label>
+    <label class="check"><input id="isolate" type="checkbox"> 隔离连杆</label>
+  </div>
+</nav>
+<main class="workbench">
+  <aside class="tree-pane" aria-label="模型树">
+    <div class="pane-title"><h2>模型树</h2><small id="treeCount"></small></div>
+    <label class="search"><span aria-hidden="true">⌕</span><input id="search" aria-label="搜索模型树" placeholder="搜索连杆或形状"></label>
+    <div id="tree" class="tree"></div>
+    <div class="tree-footer"><button id="newBlank" title="清空所有可编辑几何，支持撤销">新建空白</button><button id="restoreSeed">载入当前胶囊</button></div>
+  </aside>
+  <section id="viewport" class="viewport" aria-label="三维工作区">
+    <div class="view-header">
+      <div class="view-group" aria-label="观察方向">
+        <button data-view="iso" class="active">等轴测</button>
+        <button data-view="front">正视</button>
+        <button data-view="top">俯视</button>
+        <button data-view="right">侧视</button>
+        <button data-view="plane" title="正对当前草图平面">正对草图</button>
+      </div>
+      <button id="fit" title="F · 缩放至适合" aria-label="缩放至适合">适合</button>
+    </div>
+    <div id="screen" class="screen"></div>
+    <div id="boot" class="boot">正在读取双臂 STL…</div>
+    <div id="axisLabels" class="axis-labels" aria-hidden="true"><span class="axis-x">X</span><span class="axis-y">Y</span><span class="axis-z">Z</span></div>
+    <div id="handleLabels" class="handle-labels" aria-hidden="true"><span data-handle-label="a" hidden>A</span><span data-handle-label="b" hidden>B</span><span data-handle-label="size" hidden>R</span></div>
+    <div id="phase" class="phase" role="status">选择连杆，或从模型树选择一个胶囊。</div>
+    <div id="toast" class="toast" role="status" hidden></div>
+  </section>
+  <aside class="inspector" aria-label="几何与参考属性">
+    <div class="pane-title inspector-title"><h2>属性</h2><span class="unit">mm</span></div>
+    <section class="inspector-section sketch">
+      <h3>草图参考</h3>
+      <label class="field">挂载坐标系<select id="bodySelect" aria-label="挂载坐标系"></select></label>
+      <div class="plane-row">
+        <button data-plane="XY">XY</button><button data-plane="XZ">XZ</button><button data-plane="YZ">YZ</button>
+        <button id="facePlane" title="点选 STL 三角面建立草图平面">拾取模型面</button>
+      </div>
+      <div class="two">
+        <label class="field">平面偏移<input type="number" id="offset" step="1" value="0"></label>
+        <label class="field">格距<input type="number" id="gridStep" min="0.25" max="1000" step="1" value="10"></label>
+      </div>
+      <div class="line-options">
+        <label class="check"><input id="gridSnap" type="checkbox" checked> 栅格</label>
+        <label class="check"><input id="refSnap" type="checkbox" checked> 关节 / 端点</label>
+        <label class="check"><input id="showPlane" type="checkbox" checked> 显示平面</label>
+      </div>
+    </section>
+    <section class="inspector-section edit">
+      <div class="section-title"><h3 id="geometryHeading">几何尺寸</h3><span id="shapeType" class="type-tag"></span></div>
+      <form id="properties" novalidate></form>
+    </section>
+    <section class="inspector-section pose">
+      <div class="section-title"><h3>关节预览</h3><button id="resetPose" class="text-button">回零</button></div>
+      <div id="poseFields"></div>
+      <div id="gap" class="gap" hidden></div>
+    </section>
+    <section class="inspector-section ref-import">
+      <div class="section-title"><h3>外部参考</h3><button id="openStl" class="text-button">导入 STL</button></div>
+      <label class="field inline">文件单位<select id="stlUnit"><option value="mm">mm</option><option value="m">m</option></select></label>
+      <input id="stlInput" type="file" accept=".stl" hidden>
+      <div id="referenceList"></div>
+    </section>
+  </aside>
+</main>
+<footer class="statusbar"><span id="status">坐标单位 mm</span><span id="cursor"></span><span class="mouse-help">中键旋转 · 右键平移 · 滚轮缩放</span></footer>
+<dialog id="help">
+  <div class="section-title"><h2>工作台操作</h2><button id="closeHelp" aria-label="关闭">✕</button></div>
+  <dl>
+    <dt>画形状</dt><dd>选连杆，再选 XY、XZ、YZ 或拾取模型面。胶囊、圆柱和盒体先点两个轴线端点，再点侧面定尺寸；球体点球心，再点半径。尺寸可在右侧直接输入。</dd>
+    <dt>编辑与参考</dt><dd>选中形状后可拖 A、B 和尺寸手柄。草图点自动吸附到平面上的栅格与关节、端点投影。拾取 STL 表面后可点“正对草图”。</dd>
+    <dt>观察与碰撞</dt><dd>中键旋转、右键平移、滚轮缩放。关节预览带模型限位。间隙检查计算选中胶囊与同臂相邻两节的胶囊表面距离。</dd>
+    <dt>导入与输出</dt><dd>可用 STL、OBJ、GLB 或自包含 glTF 替换主模型。成品 GLB 包含主模型与独立命名的标记几何，可在工作台重新导入并编辑。项目 JSON 同时保存导入文件和参考 STL。学校双臂可额外导出 MuJoCo 场景。</dd>
+    <dt>快捷键</dt><dd>V 选择、C 胶囊、Y 圆柱、S 球体、B 盒体、F 适合、Esc 取消、Enter 完成、Delete 删除。Ctrl+Z 撤销，Ctrl+Y 重做，Ctrl+S 保存。</dd>
+  </dl>
+</dialog>
+<dialog id="modelDialog">
+  <div class="section-title"><h2>导入模型</h2><button id="closeModel" aria-label="关闭导入模型">✕</button></div>
+  <p class="empty">选择 STL、OBJ、GLB 或自包含 glTF。可一次选多个文件，原有坐标用于装配。</p>
+  <label class="field">STL / OBJ 文件单位<select id="modelUnit"><option value="mm">毫米（mm）</option><option value="m">米（m）</option></select></label>
+  <label class="field">模型文件<input id="modelInput" type="file" accept=".stl,.obj,.glb,.gltf" multiple></label>
+  <p class="empty" id="modelImportStatus" role="status"></p>
+  <div class="dialog-actions"><button id="restoreSchool">载入学校双臂</button><button id="confirmModel" class="primary">载入所选模型</button></div>
+</dialog>
+<script type="application/json" id="workbench-data">/* WORKBENCH_DATA */</script>
+<script type="text/plain" id="third-party-license">/* WORKBENCH_LICENSE */</script>
+<script>/* WORKBENCH_JS */</script>
+</body>
+</html>
