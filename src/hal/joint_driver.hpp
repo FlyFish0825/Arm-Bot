@@ -1,0 +1,105 @@
+// 单关节驱动器抽象接口（硬件抽象层的品牌无关边界）。
+// 任何品牌的关节驱动器只要实现本接口，上层统一状态/指令结构与实时循环都不需要修改。
+// 约定：所有接口都可能被实时线程调用，实现不得分配堆内存、不得无限阻塞。
+#pragma once
+
+#include "hal/can_transport.hpp"
+#include "hal/hal_types.hpp"
+
+#include <cstdint>
+
+namespace arm_hal {
+
+// 单关节驱动器接口：阶段一的完整驱动能力 + 阶段二统一状态/指令 + 阶段三周期伺服往返。
+// 实时性约束：除 initialize() 外，所有方法都在实时线程内调用，必须在有限时间内返回。
+class IJointDriver {
+public:
+    virtual ~IJointDriver() = default;
+
+    // 功能：建立与驱动器的通信并校验身份（ID、型号），成功后才能调用其余接口。
+    // 输入：无。
+    // 输出：DriverStatus::Ok 表示通信正常且身份校验通过；其余为失败原因。
+    virtual DriverStatus initialize() = 0;
+
+    // 功能：使能电机（驱动器内部闭环开始工作）。
+    // 输入：无。
+    // 输出：Ok 表示驱动器已确认使能；存在未清除故障时内部会先尝试复位再使能。
+    virtual DriverStatus enable() = 0;
+
+    // 功能：关闭电机输出（去使能），关节靠抱闸或自由状态停住。
+    // 输入：无。输出：Ok 表示驱动器已确认去使能。
+    virtual DriverStatus disable() = 0;
+
+    // 功能：主动查询一次关节完整状态（非周期场景使用，周期场景请用 exchange()）。
+    // 输入：无。
+    // 输出：state - 成功时写入位置/速度/力矩/温度/电压/使能/故障与采样时间戳，并置 valid；
+    //       返回值 - Ok / Timeout / TransportError / ProtocolError / NotInitialized。
+    virtual DriverStatus readState(JointState& state) = 0;
+
+    // 功能：下发目标位置，由驱动器位置环跟踪（非周期场景使用）。
+    // 输入：position_rad - 目标位置 [rad]，关节输出端。
+    // 输出：Ok 表示指令已被驱动器接受；模式不匹配或急停锁定时返回 Rejected。
+    virtual DriverStatus setPosition(double position_rad) = 0;
+
+    // 功能：下发目标速度，由驱动器速度环跟踪（非周期场景使用）。
+    // 输入：velocity_rad_s - 目标角速度 [rad/s]，关节输出端。
+    // 输出：Ok 表示指令已被驱动器接受；模式不匹配或急停锁定时返回 Rejected。
+    virtual DriverStatus setVelocity(double velocity_rad_s) = 0;
+
+    // 功能：下发目标力矩，由驱动器电流环输出（非周期场景使用）。
+    // 输入：torque_nm - 目标力矩 [N·m]，关节输出端。
+    // 输出：Ok 表示指令已被驱动器接受；驱动器不支持力矩指令时返回 Unsupported。
+    virtual DriverStatus setTorque(double torque_nm) = 0;
+
+    // 功能：读取驱动器当前故障码。
+    // 输入：无。
+    // 输出：fault_code - 原始错误码（位定义见具体驱动实现）；返回值 - Ok 表示读取成功。
+    virtual DriverStatus readFault(uint16_t& fault_code) = 0;
+
+    // 功能：复位驱动器故障（清除可恢复错误）。
+    // 输入：无。输出：Ok 表示驱动器已确认清除请求。
+    virtual DriverStatus resetFault() = 0;
+
+    // 功能：紧急停止：立即切断电机输出并锁定，后续运动指令一律被拒绝，直到重新 enable()。
+    // 输入：无。输出：Ok 表示停止指令已送达驱动器。
+    virtual DriverStatus emergencyStop() = 0;
+
+    // 功能：周期伺服往返：下发一帧指令并取回同一拍的状态反馈，供实时循环使用。
+    // 输入：command - 本拍关节指令（按 mode 字段选择下发位置/速度/力矩，valid 为 false 时只查询）。
+    // 输出：feedback - 成功时写入本拍反馈状态并置 valid 与时间戳；
+    //       返回值 - Ok / Timeout / TransportError / ProtocolError / NotInitialized。
+    virtual DriverStatus exchange(const JointCommand& command, JointState& feedback) = 0;
+
+    // ---- 批量异步通道：先全部下发，再由上层统一收帧并按 ID 分发 ----
+
+    // 功能：非阻塞下发一帧指令，发送后立即返回，不等待反馈。
+    // 输入：command - 本拍关节指令；valid 为 false 或关节未使能时改发状态查询帧。
+    // 输出：Ok 表示指令帧已写入总线；TransportError 表示发送失败；
+    //       指令类型不支持（如未配置力矩常数）时自动降级为状态查询帧并返回 Ok。
+    // 说明：若本拍需要切换工作模式，会先同步写一次模式寄存器（仅模式切换拍阻塞）。
+    virtual DriverStatus sendCommand(const JointCommand& command) = 0;
+
+    // 功能：解析一帧属于本关节的反馈帧。
+    // 输入：frame - 总线上收到的一帧。
+    // 输出：帧属于本关节且解析成功时返回 true 并写入 feedback（含时间戳与 valid）；
+    //       帧不属于本关节或内容非法时返回 false，feedback 保持不变。
+    virtual bool parseFeedback(const CanFdFrame& frame, JointState& feedback) = 0;
+
+    // 功能：暴露本驱动使用的传输链路，供上层做统一收帧。
+    // 输入：无。输出：传输链路指针；驱动不暴露链路时返回 nullptr。
+    virtual ICanFdTransport* transport() = 0;
+
+    // 功能：查询驱动器当前实际工作模式。
+    // 输入：无。输出：驱动器反馈的工作模式（通信异常时返回最近一次已知值）。
+    virtual ControlMode mode() const = 0;
+
+    // 功能：查询本驱动实例绑定的关节编号。
+    // 输入：无。输出：关节编号（总线上的模块 ID）。
+    virtual uint8_t jointId() const = 0;
+
+    // 功能：设置等待应答帧的超时时间，用于保证单次通信等待不超过实时控制周期。
+    // 输入：timeout_us - 应答超时 [us]（0 表示沿用驱动自身默认值）。输出：无。
+    virtual void setReplyTimeoutUs(uint32_t timeout_us) = 0;
+};
+
+}  // namespace arm_hal

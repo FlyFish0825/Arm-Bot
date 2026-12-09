@@ -71,6 +71,22 @@ if(TARGET urdf_to_header)
     )
 endif()
 
+# 硬件抽象层（HAL）基础：统一状态/指令、CANFD 传输抽象与睿尔曼单关节驱动，只依赖 C++17 标准库。
+find_package(Threads REQUIRED)
+add_library(arm_hal STATIC
+    src/hal/hal_types.cpp
+    src/hal/can_transport.cpp
+    src/hal/realman_joint_driver.cpp
+)
+target_include_directories(arm_hal PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_features(arm_hal PUBLIC cxx_std_17)
+target_link_libraries(arm_hal PUBLIC Threads::Threads)
+if(MSVC)
+    target_compile_options(arm_hal PRIVATE /W4 /utf-8)
+else()
+    target_compile_options(arm_hal PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
 # 仿真 SDK 只在启用仿真目标时查找和复制。
 if(NOT ARM_BUILD_SIMULATION)
     return()
