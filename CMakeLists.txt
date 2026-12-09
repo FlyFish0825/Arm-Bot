@@ -118,6 +118,23 @@ if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SIZEOF_VOID_P EQUAL 
     )
 endif()
 
+# 差分逆运动学 + HAL + 驱动整链集成验证：IK 输出经 HAL 约束后实际下发的偏差与闭环稳定性。
+add_executable(ik_hal_integration_test
+    tests/ik_hal_integration_test.cpp
+    tests/realman_loopback_transport.cpp
+)
+target_include_directories(ik_hal_integration_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests"
+    "${CMAKE_CURRENT_SOURCE_DIR}/models/school"
+)
+target_compile_features(ik_hal_integration_test PRIVATE cxx_std_17)
+target_link_libraries(ik_hal_integration_test PRIVATE arm_hal arm_ctrl::core)
+if(MSVC)
+    target_compile_options(ik_hal_integration_test PRIVATE /W4 /utf-8)
+else()
+    target_compile_options(ik_hal_integration_test PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
 # 仿真 SDK 只在启用仿真目标时查找和复制。
 if(NOT ARM_BUILD_SIMULATION)
     return()
