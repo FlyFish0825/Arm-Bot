@@ -14,6 +14,8 @@
 - [8. 关节参考与力矩辅助函数](#8-关节参考与力矩辅助函数)
 - [9. 常见问题与排查](#9-常见问题与排查)
 - [10. BoxQPIKFor\<N\>｜盒约束 QP 逆运动学](#10-boxqpikfornn盒约束-qp-逆运动学)
+- [11. 柔顺控制扩展｜摩擦、关节导纳、力矩观测与回拉](#11-柔顺控制扩展摩擦关节导纳力矩观测与回拉)
+- [12. 上层监督｜模式交接、漂移冻结与命令门控](#12-上层监督模式交接漂移冻结与命令门控)
 
 ## 1. 按手里的输入选择模块
 
@@ -22,6 +24,13 @@
 | 当前关节角 `q`、关节速度 `dq`、所需关节加速度 `ddq` | [RobotModel](include/arm_ctrl/model/robot_model.hpp)，使用 RBDL | 工具和连杆的世界系位姿、雅可比、重力与刚体逆动力学 |
 | 目标工具位姿 | [inverseKinematicsMultiStart](include/arm_ctrl/kinematics/inverse_kinematics.hpp) | 满足位姿容差和关节限位的关节目标，或失败状态 |
 | 目标工具位姿，且要求解全程不越关节限位 | [BoxQPIK](include/arm_ctrl/kinematics/box_qp_ik.hpp)，使用 DAQP | 限位内必然可行的关节角，或失败状态 |
+| 关节速度、电流与模型力矩 | [ExternalTorqueObserver](include/arm_ctrl/control/external_torque_observer.hpp) | 去偏并过软死区的外力矩估计 [N·m] |
+| 逐轴外力矩 | [JointAdmittanceController](include/arm_ctrl/control/joint_admittance_controller.hpp) | 关节位置与平均速度参考 |
+| 目标位姿与可行参考位姿 | [AdmittanceController](include/arm_ctrl/control/admittance_controller.hpp) 的 `updateWithFeedback()` | 回拉修正后的目标位姿与旋量 |
+| 关节速度与摩擦参数 | [SmoothFriction](include/arm_ctrl/control/smooth_friction.hpp) | 平滑库仑+黏性前馈力矩 [N·m] |
+| 目标参数与变化率 | [ParameterRamp](include/arm_ctrl/control/parameter_ramp.hpp) | 按速率限推进并复验的生效参数 |
+| 速度 QP 结果与制动能力 | [QPCommandGate](include/arm_ctrl/supervision/qp_command_gate.hpp) | `Track` / `Brake` / `Protect` 决策与参考 |
+| 两种控制模式与实测状态 | [ModeTransition](include/arm_ctrl/supervision/mode_transition.hpp) | 平滑混合后的关节总力矩 |
 | 当前 `q/dq/ddq` 和目标关节角 | [PositionController](include/arm_ctrl/control/position_controller.hpp)，使用 Ruckig | 下一拍关节位置、速度、加速度参考 |
 | 各臂关节角、工具雅可比、期望工具速度、线性约束 | [MultiArmVelocityQP](include/arm_ctrl/control/safety_velocity_qp.hpp)，使用 DAQP | 各臂关节速度和求解状态 |
 | 仿真时间和实测关节状态 | [joint_demo](include/arm_ctrl/demo/joint_demo.hpp) | J2 正弦参考、关节 PD 加重力补偿的力矩 |
@@ -669,6 +678,15 @@ differentialIK(model, q_ref, v_cmd, target_world, dq, params, &pose_error);
 | `lambda` | `0.02` | DLS 阻尼 λ，无量纲，须 > 0。越大越稳、跟踪越软 |
 | `rot_weight` | `0.3` | 角速度行相对线速度行的权重 [m/rad]，须 > 0 |
 | `pose_gain` | `30.0` | 目标位姿误差反馈增益 [1/s]，须 >= 0；0 表示只用速度前馈 |
+| `sigma_threshold` | `0.05` | 近奇异诊断阈值（最小奇异值），须 >= 0 |
+| `compute_sigma_min` | `false` | 是否计算最小奇异值（额外一次 6×6 特征分解） |
+
+零空间姿态项用按轴数实例化的 `DifferentialIKPostureFor<N>` 单独配置，默认关闭：
+
+| 字段 | 默认值 | 含义 |
+| --- | ---: | --- |
+| `target` | 全零 | 姿态目标关节角 [rad] |
+| `gain` | `0.0` | 零空间姿态增益 [1/s]，须 >= 0；0 表示整项关闭 |
 
 #### 5.8.3 输入与输出
 
@@ -678,12 +696,32 @@ differentialIK(model, q_ref, v_cmd, target_world, dq, params, &pose_error);
 | `q_ref` | 输入 | 参考关节角 [rad]，不是实测角 |
 | `desired_twist_world` | 输入 | 期望世界系工具旋量 `[vx vy vz wx wy wz]`，单位 m/s、rad/s |
 | `target_pose_world` | 输入（可选重载） | 目标世界系工具位姿；误差反馈加到速度前馈上 |
+| `posture` | 输入（可选） | 零空间姿态项配置；`gain` 为 0 时关闭 |
 | `dq_out` | 输出 | 关节速度 [rad/s]；入口清零，失败保持零，成功写解 |
 | `pose_error_out` | 输出（可选） | 未加权六维位姿误差 `[m; rad]`；入口清零，失败保持零 |
+| `diagnostics_out` | 输出（可选） | `sigma_min`、`near_singular`、`posture_active`；入口清零，失败保持零 |
 
 内部计算只有一次参考点 FK、一次工具雅可比和一次 6×6 LDLT：`dq = Jᵀ(JJᵀ + λ²I)⁻¹(V_d + K_e·e)`。旋转行和旋转速度乘同一 `rot_weight`，保证平移/转动量纲一致。
 
-#### 5.8.4 状态码
+#### 5.8.4 零空间姿态项与奇异诊断
+
+冗余臂（如 7 轴）上，纯最小范数解会让零空间缓慢漂移。打开姿态项后，本拍速度额外叠加 `(I − JᵀA⁻¹J)·gain·(q_posture − q)`，只改变零空间分量，不改变笛卡尔任务：
+
+```cpp
+DifferentialIKParams params;
+params.compute_sigma_min = true;      // 打开奇异诊断
+DifferentialIKPostureFor<7> posture;
+posture.target = q_home;              // 目标构型 [rad]
+posture.gain = 2.0;                   // [1/s]
+
+DifferentialIKDiagnostics diag;
+differentialIK(model, q_ref, v_cmd, dq, params, nullptr, posture, &diag);
+if (diag.near_singular) { /* 降低速度指令或改走带约束 QP */ }
+```
+
+诊断里的 `sigma_min` 来自 `JJᵀ` 的最小特征值开方；`near_singular` 只是提示，真正的安全约束仍由速度 QP 或调用方限幅负责。
+
+#### 5.8.5 状态码
 
 | 状态 | 含义 | 处理 |
 | --- | --- | --- |
@@ -691,7 +729,7 @@ differentialIK(model, q_ref, v_cmd, target_world, dq, params, &pose_error);
 | `InvalidInput` | `q`/旋量/位姿含非有限值，或参数越界 | 检查输入；输出已清零 |
 | `NumericalFailure` | LDLT 分解失败或解非有限 | 保持上一拍安全状态或受控停止 |
 
-#### 5.8.5 与速度 QP 的关系
+#### 5.8.6 与速度 QP 的关系
 
 `MultiArmVelocityQP` 的目标函数本身就是带约束的差分 IK：
 
@@ -702,7 +740,7 @@ s.t. 关节位置/速度/加速度约束 + 调用方线性约束（含自碰撞�
 
 所以需要关节限位、自碰撞或双臂协调时，不需要“先 differentialIK 再 QP”：直接把 `V_cmd` 填进 `ArmVelocityTaskFor::desired_twist` 调用 QP 即可。`differentialIK()` 适合不带约束的快速路径、诊断和预览。注意 QP 的 `ε` 是 `1e-4`，与 `lambda=0.02`（λ²=4e-4）不完全等价；两条路径的手感/奇异行为可能略有差异。
 
-#### 5.8.6 常见错误
+#### 5.8.7 常见错误
 
 | 现象 | 原因与处理 |
 | --- | --- |
@@ -1259,3 +1297,166 @@ if (status == BoxQPIKStatus::Converged) { /* q_goal 可直接下发 */ }
 | 迭代到 `MaxIterations` 仍不收敛 | 目标不可达或初值太远；本模块没有多初值兜底，改用 `inverseKinematicsMultiStart` |
 | 奇异附近来回振荡 | 没有线搜索与自适应阻尼；减小 `step_gain` 或增大 `damping` |
 | 大范围重定位失败 | 单初值局部收敛；先用多初值或种子池选初值，再交给本模块精修 |
+
+## 11. 柔顺控制扩展｜摩擦、关节导纳、力矩观测与回拉
+
+这一节覆盖 `control/` 下不依赖模型或 QP 的柔顺控制配套模块。它们都是定长、零堆分配、单线程独占的纯计算对象。
+
+### 11.1 `SmoothFrictionFor<N>`｜平滑摩擦前馈
+
+头文件：[control/smooth_friction.hpp](include/arm_ctrl/control/smooth_friction.hpp)。
+
+```cpp
+SmoothFrictionFor<6> friction(fc, fv, width, 0.8);   // fc [N·m]、fv [N·m·s/rad]、width [rad/s]
+p.friction_model = &SmoothFrictionFor<6>::evaluate;
+p.friction_user = &friction;                          // 参数对象须活到最后一次回调
+```
+
+- 逐轴力矩 `τ = fraction·(fc·tanh(dq/width) + fv·dq)`，用 `tanh` 代替 `sign` 消除过零换向阶跃。
+- `fraction ∈ [0,1]` 是补偿比例，默认不补偿黏性项时把 `fv` 置零即可。
+- 签名与阻抗控制器的可插拔摩擦回调一致，因此不需要改阻抗头文件。
+
+### 11.2 `ExternalTorqueObserverFor<N>`｜外力矩观测
+
+头文件：[control/external_torque_observer.hpp](include/arm_ctrl/control/external_torque_observer.hpp)。
+
+```cpp
+TorqueObserverParamsFor<6> p;
+p.nm_per_amp = {...};        // 含方向与减速比的关节侧力矩系数 [N·m/A]
+p.static_zone = {...};       // 静止死区 [N·m]，不小于运动死区
+p.filter_time = 0.02;        // 低通时间常数 [s]，0 表示不滤波
+ExternalTorqueObserverFor<6> observer(dt, p);
+observer.reset();            // 载入零偏
+
+JointVec estimate;
+observer.update(model_nm, current_a, dq, estimate, /*unloaded=*/false);
+```
+
+- 估计值 = 模型力矩 − 电流×系数，再经低通、去偏与随速度变化的软死区；关节正方向与模型一致。
+- 零偏学习默认关闭（`bias_time = 0`）；启用后还要求上层逐拍确认空载且全轴静止，接触时必须关闭学习。
+- 加速运动时残差还包含未建模的惯性力矩；符号与系数需在真机上核对。
+
+### 11.3 `JointAdmittanceControllerFor<N>`｜关节空间导纳
+
+头文件：[control/joint_admittance_controller.hpp](include/arm_ctrl/control/joint_admittance_controller.hpp)。
+
+```cpp
+JointAdmittanceGainsFor<6> gains;      // 逐轴虚拟 M [kg·m²]、D、K
+JointAdmittanceControllerFor<6> admittance(dt, gains, limits);
+admittance.reset({q_measured, dq_measured});   // 以该位置为平衡点
+
+ArmStateFor<6> out;
+admittance.update(tau_external, out, /*paused=*/false);
+```
+
+- 半隐式欧拉积分 `dq += dt·(τ − D·dq − K·(q − q_eq))/M`，逐轴限速度、限位置。
+- 触到位置边界时清除向外的积分速度；`paused` 时保持位置并清速度。
+- 增益用 `validAdmittanceGains()` 校验离散稳定条件（`K·dt²/M + 2D·dt/M < 4`），构造与 `setGains()` 都会检查。
+- 本模块不处理多臂碰撞与制动能力，由上层统一检查。
+
+### 11.4 `AdmittancePullback`｜导纳可行状态回拉
+
+头文件：[control/admittance_pullback.hpp](include/arm_ctrl/control/admittance_pullback.hpp)，配合 `AdmittanceController::updateWithFeedback()`。
+
+```cpp
+AdmittancePullback feedback;
+feedback.feasible_pose = model.kinematics(q_ref).T_world_tool;  // 本拍开始时的可行位姿
+feedback.gain = 8.0;            // [1/s]
+feedback.max_linear = 0.05;     // [m/s]，0 关闭平移校正
+feedback.max_angular = 0.2;     // [rad/s]，0 关闭姿态校正
+feedback.suspend_dynamics = false;
+
+admittance.updateWithFeedback(wrench, feedback, target_pose, twist);
+```
+
+- 每拍比较虚拟目标与可行参考的滞后，按 `gain` 与速度上限把虚拟状态拉回，并清除继续远离可行参考的速度分量。
+- 回拉只在本拍叠加，不积成下一拍的动量。
+- `suspend_dynamics` 置真时暂停外力/弹簧/阻尼积分并清虚拟速度，只继续做几何回拉；它由 `supervision/drift_freeze.hpp` 的状态机产生。
+
+### 11.5 `ParameterRampFor<N, Validator>`｜参数在线渐变
+
+头文件：[control/parameter_ramp.hpp](include/arm_ctrl/control/parameter_ramp.hpp)。
+
+```cpp
+ParameterRampFor<6, MyValidator> ramp(initial, rate, MyValidator{});
+ramp.request(target);          // 校验通过才更新目标
+if (ramp.step(dt)) { gains = ramp.applied(); }   // 中间值非法时返回 false，生效值不变
+```
+
+- 所有分量按同一比例同步推进，遵守每个分量的速率上限。
+- `step()` 会用同一个校验器重新检查中间值，避免渐变过程穿过不稳定区；M/D/K 可直接用 `validAdmittanceGains()`。
+- 周期变化后必须用新周期重新校验。
+
+### 11.6 `trackingTwist()` 与 `JointMotionBoundsFor<N>`
+
+- [control/velocity_reference.hpp](include/arm_ctrl/control/velocity_reference.hpp)：`trackingTwist(target, reference, feedforward, gain, cmd)` 把目标与可行参考的位姿误差按各方向增益叠加到前馈旋量上，无状态。
+- [control/joint_motion_bounds.hpp](include/arm_ctrl/control/joint_motion_bounds.hpp)：逐轴加速度与制动边界，供速度 QP 合并进变量边界。约束式为 `v·dt + v²/(2·a_brake) ≤ 该侧剩余行程`，其中 `a_brake = max_acceleration × brake_fraction`；需要上一拍已接受速度 `previous_dq` 与双侧余量 `margin`。把 `task.motion_bounds.emplace()` 后 `solve()` 与 `solveBrake()` 都会使用它。
+
+## 12. 上层监督｜模式交接、漂移冻结与命令门控
+
+`supervision/` 下的模块只做决策与调度，不直接控制执行器；驱动保护仍由调用方独立实现。
+
+### 12.1 `QPCommandGateFor<N>`｜QP 命令门控
+
+头文件：[supervision/qp_command_gate.hpp](include/arm_ctrl/supervision/qp_command_gate.hpp)。
+
+```cpp
+QPCommandGateFor<6> gate;
+const auto decision = gate.dispatch(normal_result, q, dt, /*soft_accepted=*/true, [&] {
+    return qp.solveBrake(request);      // 每次用本拍约束重算
+});
+if (decision.action == MotionAction::Track && decision.reference) { /* 下发 reference */ }
+```
+
+| `normal` 结果 | 门控动作 |
+| --- | --- |
+| `Solved`，或调用方明确接受的 `SoftConstraintViolated` | `Track`：提交虚拟状态与同拍 q/dq |
+| `Infeasible` 或被拒绝的软约束 | `Brake`：冻结正常积分，只发 `solveBrake()` 的制动参考 |
+| `SolverFailure` / `InvalidInput` / 无可接受制动解 | `Protect`：撤销运动授权并锁存，触发独立保护 |
+
+- 保护状态会锁存，后续正常解不能自行恢复；确认实测已停止、故障解除并重建参考后才调用 `rearm()`。
+- `solveBrake()` 只接受 `Solved` 的制动解：它最小化关节速度，保留硬碰撞行、锁定臂、位置边界与逐轴制动能力，禁止反向或加速；`continueBraking()` 每拍重新规划。
+
+### 12.2 `DriftFreeze`｜漂移冻结
+
+头文件：[supervision/drift_freeze.hpp](include/arm_ctrl/supervision/drift_freeze.hpp)。
+
+```cpp
+DriftFreeze drift(/*pos_on=*/0.02, /*pos_off=*/0.01, /*rot_on=*/0.1, /*rot_off=*/0.05, /*dwell=*/0.5);
+feedback.suspend_dynamics = drift.update(position_error, rotation_error, dt, allow_release);
+```
+
+- 平移/转动误差持续超过进入门限达到 `dwell` 后冻结；两路都回到退出门限且 `allow_release` 为真时自动恢复。
+- 退出门限必须小于进入门限，构造时校验。
+- 冻结期间导纳停止动力学积分、继续做几何回拉；驱动保护与制动锁存用显式恢复入口，不由本状态机处理。
+
+### 12.3 `ModeTransitionFor<N>`｜模式交接
+
+头文件：[supervision/mode_transition.hpp](include/arm_ctrl/supervision/mode_transition.hpp)。
+
+```cpp
+ModeTransitionFor<6> transition(ComplianceMode::Position);
+transition.begin(ComplianceMode::CartesianImpedance, measured, last_sent_tau, 1.0,
+                 [&](ComplianceMode mode, const ArmStateFor<6>& m) { return seedController(mode, m); });
+
+JointVec tau;
+transition.step(dt, [&](ComplianceMode mode, bool allow_integration, JointVec& out) {
+    return evaluateController(mode, allow_integration, out);   // 过渡期间 allow_integration=false
+}, tau);
+```
+
+- 支持位置、关节导纳、笛卡尔导纳、关节阻抗、笛卡尔阻抗五种模式，全部收敛到同一关节总力矩端口；`jointServoTorque()` 合成关节 PD 与前馈。
+- 混合起点是驱动实际收到的上一拍力矩，权重用两端一阶导为零的 smoothstep，最后统一做驱动力矩限幅。
+- 过渡期间仍读取反馈并计算出力，同时暂停新控制器的虚拟积分；`blending()` 查询是否仍在交接。
+- 对可能被下游拒绝的命令，应先在本对象和控制器副本上试算，驱动接受后再一起提交。插值只保证指令连续，接触稳定性需另行验证。
+
+### 12.4 推荐组合顺序
+
+```text
+外力矩观测 → 关节/笛卡尔导纳（带可行参考回拉）→ trackingTwist → 速度 QP（含制动边界）
+        → QP 命令门控（Track / Brake / Protect）→ 漂移冻结 → 模式交接 → 力矩变化率限制 → 驱动
+```
+
+- 上层保存已接受的虚拟位姿、关节参考与速度；只有门控返回 `Track` 才提交正常积分与参考。
+- 被拒绝的副本直接丢弃，驱动侧执行本拍制动或独立保护。
+- 可执行示例见 [tests/test_compliance_extensions.cpp](tests/test_compliance_extensions.cpp) 与 [tests/test_compliance_supervision.cpp](tests/test_compliance_supervision.cpp)。
