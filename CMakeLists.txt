@@ -103,6 +103,21 @@ else()
     target_compile_options(hal_test PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
+# 实时线程零堆分配验证：链接器拦截分配函数，统计实时循环运行期间的分配次数。
+if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+    add_executable(hal_no_heap_test
+        tests/hal_no_heap_test.cpp
+        tests/realman_loopback_transport.cpp
+    )
+    target_include_directories(hal_no_heap_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+    target_compile_features(hal_no_heap_test PRIVATE cxx_std_17)
+    target_link_libraries(hal_no_heap_test PRIVATE arm_hal)
+    target_compile_options(hal_no_heap_test PRIVATE -Wall -Wextra -Wpedantic)
+    target_link_options(hal_no_heap_test PRIVATE
+        "-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=_Znwy,--wrap=_Znay"
+    )
+endif()
+
 # 仿真 SDK 只在启用仿真目标时查找和复制。
 if(NOT ARM_BUILD_SIMULATION)
     return()
