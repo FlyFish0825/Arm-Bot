@@ -79,6 +79,7 @@ add_library(arm_hal STATIC
     src/hal/realman_joint_driver.cpp
     src/hal/realtime_loop.cpp
     src/hal/arm_hal.cpp
+    src/hal/socketcan_transport.cpp
 )
 target_include_directories(arm_hal PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_features(arm_hal PUBLIC cxx_std_17)
