@@ -45,7 +45,11 @@ struct JointLimits {
     double position_min = -3.14159265358979323846;  // 允许下发的最小位置 [rad]。
     double position_max = 3.14159265358979323846;   // 允许下发的最大位置 [rad]。
     double max_velocity = 3.0;                      // 允许下发的最大角速度幅值 [rad/s]。
-    double max_acceleration = 0.0;                  // 允许的最大角加速度幅值 [rad/s²]；<= 0 表示不限制。
+    double max_acceleration = 0.0;                  // 允许的最大角加速度幅值 [rad/s²]，同时作为可保证的制动减速度；<= 0 表示不限制。
+    // 从“检测到需要制动”到“驱动器开始减速”的最坏延迟 [s]：计算 + 通信 + 驱动器响应，不含状态数据年龄；
+    // 制动约束实际使用的 T = 本值 + 实测状态年龄（now − 反馈时间戳），不会重复计算已测行程。
+    double control_delay_s = 0.0;
+    double braking_margin = 0.0;                    // 制动安全余量 [rad]，从可用行程中扣除。
     double max_torque = 0.0;                        // 允许下发的最大力矩幅值 [N·m]；<= 0 表示不限制。
 };
 

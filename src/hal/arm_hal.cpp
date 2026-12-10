@@ -639,19 +639,36 @@ void ArmHal::applyCommandSafety(size_t index, const JointState& state, uint64_t 
                     velocity = previous - max_delta;
                 }
 
-                // 位置边界放在最后施加，拥有最终否决权：按制动距离 v² ≤ 2·a·d 收缩速度，
-                // 已越限时只允许回退，不允许加速度限幅再把速度抬高。
+                // 位置边界放在最后施加，拥有最终否决权：按“含控制延迟的制动距离”收缩速度。
+                // 要求 d_min = |v|·T + v²/(2a) + margin ≤ 可用行程 d，
+                // 解析解得 v_max = -aT + √(a²T² + 2a(d − margin))；
+                // T = 配置链路延迟 + 状态数据年龄（都相对“实测状态时刻”计，不重复计算已测行程）。
+                const double age_s =
+                    now > state.timestamp_ns ? (now - state.timestamp_ns) * 1.0e-9 : 0.0;
+                const double delay_s = limits.control_delay_s + age_s;
+                const double max_accel = limits.max_acceleration;
+                const double margin = limits.braking_margin;
+                // 计算朝某个限位方向允许的最大速度；可用行程不足余量时返回 0。
+                const auto safeSpeed = [max_accel, delay_s, margin](double distance) {
+                    const double usable = distance - margin;
+                    if (usable <= 0.0) {
+                        return 0.0;
+                    }
+                    return -max_accel * delay_s +
+                           std::sqrt(max_accel * max_accel * delay_s * delay_s +
+                                     2.0 * max_accel * usable);
+                };
                 const double to_max = limits.position_max - state.position;
                 const double to_min = state.position - limits.position_min;
                 if (to_max <= 0.0) {
                     velocity = velocity > 0.0 ? 0.0 : velocity;
                 } else if (velocity > 0.0) {
-                    velocity = std::min(velocity, std::sqrt(2.0 * limits.max_acceleration * to_max));
+                    velocity = std::min(velocity, safeSpeed(to_max));
                 }
                 if (to_min <= 0.0) {
                     velocity = velocity < 0.0 ? 0.0 : velocity;
                 } else if (velocity < 0.0) {
-                    velocity = std::max(velocity, -std::sqrt(2.0 * limits.max_acceleration * to_min));
+                    velocity = std::max(velocity, -safeSpeed(to_min));
                 }
             }
             prev_velocity_[index] = velocity;

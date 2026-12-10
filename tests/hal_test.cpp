@@ -907,6 +907,72 @@ bool checkRuntimePeriodAndFeedback() {
     return true;
 }
 
+// 功能：核对含控制延迟的制动距离约束。
+// 输入：无。输出：全部检查通过返回 true。
+bool checkBrakingDelay() {
+    std::printf("制动距离含控制延迟\n");
+
+    // 1. 延迟 50 ms、制动减速度 10 rad/s²，距上限 0.01 rad：
+    //    无延迟公式允许 √(2·10·0.01) ≈ 0.447 rad/s，
+    //    含延迟公式允许 −10·0.05 + √(0.25 + 0.2) ≈ 0.171 rad/s。
+    {
+        RealManLoopbackTransport transport({1});
+        RealManJointDriver driver(transport, makeConfig(1));
+        IJointDriver* drivers[1] = {&driver};
+        ArmHalConfig config;
+        config.period_s = 0.001;
+        config.limits[0].position_min = -3.0;
+        config.limits[0].position_max = 0.05;
+        config.limits[0].max_velocity = 3.0;
+        config.limits[0].max_acceleration = 10.0;
+        config.limits[0].control_delay_s = 0.05;  // 计算 + 通信 + 驱动响应 50 ms。
+        ArmHal hal(config, drivers, 1);
+        hal.initializeAll();
+        hal.enableAll();
+
+        transport.setPositionRaw(1, 22918);  // 0.04 rad，距上限 0.01 rad。
+        hal.start(&velocityCallback, nullptr);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        hal.stop();
+
+        const double applied =
+            static_cast<double>(transport.lastServoTargetRaw(1)) * 0.002 * (2.0 * kPi / 60.0);
+        const double position = transport.positionRaw(1) * 1.0e-4 * kPi / 180.0;
+        std::printf("    下发速度 %.4f rad/s（无延迟上限 0.447，含 50 ms 延迟上限约 0.171），"
+                    "位置 %.4f rad\n",
+                    applied, position);
+        report("含延迟制动上限生效（明显低于无延迟公式）", applied < 0.30);
+        report("未越过位置上限", position <= 0.05 + 1.0e-3);
+
+        // 2. 安全余量大于可用行程时，朝限位方向的速度必须被压到 0。
+        RealManLoopbackTransport margin_transport({1});
+        RealManJointDriver margin_driver(margin_transport, makeConfig(1));
+        IJointDriver* margin_drivers[1] = {&margin_driver};
+        ArmHalConfig margin_config;
+        margin_config.period_s = 0.001;
+        margin_config.limits[0].position_min = -3.0;
+        margin_config.limits[0].position_max = 0.05;
+        margin_config.limits[0].max_velocity = 3.0;
+        margin_config.limits[0].max_acceleration = 10.0;
+        margin_config.limits[0].braking_margin = 0.02;  // 余量 0.02 > 可用行程 0.01。
+        ArmHal margin_hal(margin_config, margin_drivers, 1);
+        margin_hal.initializeAll();
+        margin_hal.enableAll();
+
+        margin_transport.setPositionRaw(1, 22918);  // 同样 0.04 rad。
+        margin_hal.start(&velocityCallback, nullptr);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        margin_hal.stop();
+
+        const double margin_applied = static_cast<double>(margin_transport.lastServoTargetRaw(1)) *
+                                      0.002 * (2.0 * kPi / 60.0);
+        std::printf("    余量 0.02 rad 时的下发速度 %.4f rad/s\n", margin_applied);
+        report("余量大于可用行程时速度被压到 0", std::abs(margin_applied) < 1.0e-6);
+    }
+
+    return true;
+}
+
 }  // namespace
 
 // 功能：HAL 验证测试入口。
@@ -920,6 +986,7 @@ int main() {
     checkRealtimeFixes();
     checkBatchChannel();
     checkRuntimePeriodAndFeedback();
+    checkBrakingDelay();
     std::printf("%s\n", g_all_ok ? "HAL 测试全部通过" : "HAL 测试存在失败项");
     return g_all_ok ? 0 : 1;
 }
