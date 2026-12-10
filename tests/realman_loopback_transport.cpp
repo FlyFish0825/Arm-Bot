@@ -198,6 +198,13 @@ void RealManLoopbackTransport::setDropResponses(bool drop) {
     drop_responses_ = drop;
 }
 
+// 功能：只丢弃诊断状态应答帧（ID+0x700），伺服反馈照常返回。
+// 输入：drop - true 表示不生成状态反馈应答。输出：无。
+void RealManLoopbackTransport::setDropStateFeedback(bool drop) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    drop_state_feedback_ = drop;
+}
+
 // 功能：给指定模块注入故障码。
 // 输入：joint_id - 模块 ID；fault_code - 16 位错误码。输出：无。
 void RealManLoopbackTransport::setFaultCode(uint8_t joint_id, uint16_t fault_code) {
@@ -435,6 +442,9 @@ void RealManLoopbackTransport::handleServo(uint8_t module_id, uint32_t offset,
 void RealManLoopbackTransport::handleStateQuery(uint8_t module_id) {
     if (module_id >= kMaxModules || !present_[module_id]) {
         return;
+    }
+    if (drop_state_feedback_) {
+        return;  // 模拟诊断应答丢失。
     }
     const SimulatedModule& module = modules_[module_id];
 

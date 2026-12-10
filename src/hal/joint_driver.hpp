@@ -10,6 +10,13 @@
 
 namespace arm_hal {
 
+// 反馈帧类型：区分伺服反馈与诊断（状态）反馈，供上层决定是否结束等待。
+enum class FeedbackKind : uint8_t {
+    None = 0,  // 帧不属于本关节或内容非法。
+    Servo,     // 伺服反馈帧（含位置/速度/电流）。
+    State      // 诊断/状态反馈帧（含温度/电压，速度字段无效）。
+};
+
 // 单关节驱动器接口：阶段一的完整驱动能力 + 阶段二统一状态/指令 + 阶段三周期伺服往返。
 // 实时性约束：除 initialize() 外，所有方法都在实时线程内调用，必须在有限时间内返回。
 class IJointDriver {
@@ -81,9 +88,9 @@ public:
 
     // 功能：解析一帧属于本关节的反馈帧。
     // 输入：frame - 总线上收到的一帧。
-    // 输出：帧属于本关节且解析成功时返回 true 并写入 feedback（含时间戳与 valid）；
-    //       帧不属于本关节或内容非法时返回 false，feedback 保持不变。
-    virtual bool parseFeedback(const CanFdFrame& frame, JointState& feedback) = 0;
+    // 输出：返回 Servo/State 表示属于本关节且已写入 feedback（含时间戳与 valid）；
+    //       None 表示帧不属于本关节或内容非法，feedback 保持不变。
+    virtual FeedbackKind parseFeedback(const CanFdFrame& frame, JointState& feedback) = 0;
 
     // 功能：暴露本驱动使用的传输链路，供上层做统一收帧。
     // 输入：无。输出：传输链路指针；驱动不暴露链路时返回 nullptr。
@@ -91,12 +98,15 @@ public:
 
     // ---- 诊断通道：实时线程是驱动对象的唯一调用者 ----
 
-    // 功能：查询一次诊断数据（温度、电压等慢变量），只做一次通信往返。
-    // 输入：无。
-    // 输出：state - 诊断数据有效时写入 temperature/voltage 与时间戳；返回值 - Ok / Timeout 等。
-    // 说明：由实时线程按固定间隔轮询，结果通过快照发布给非实时线程；
-    //       非实时线程不得在实时循环运行时直接调用本接口或驱动对象上的其他方法。
+    // 功能：查询一次诊断数据（温度、电压等慢变量），同步等待应答。
+    // 输入：无。输出：state - 温度/电压/时间戳；返回值 - Ok / Timeout 等。
+    // 说明：仅用于非实时路径（实时循环必须停止）；实时循环运行期间禁止调用。
     virtual DriverStatus queryDiagnostics(JointState& state) = 0;
+
+    // 功能：异步发起一次诊断查询：只发送查询帧，不等待应答。
+    // 输入：无。输出：Ok 表示查询帧已写入总线；TransportError 表示发送失败。
+    // 说明：应答由实时线程的接收循环按帧类型吸收，不占用控制周期的等待时间。
+    virtual DriverStatus sendDiagnosticsQuery() = 0;
 
     // 功能：查询驱动器当前实际工作模式。
     // 输入：无。输出：驱动器反馈的工作模式（通信异常时返回最近一次已知值）。

@@ -77,8 +77,9 @@ struct ArmHalConfig {
     uint64_t state_max_age_ns = 0;        // 状态数据最大允许年龄 [ns]；0 表示不检查。
     uint64_t command_timeout_ns = 0;      // 指令超时阈值 [ns]；0 表示关闭指令超时保护。
     CommandTimeoutPolicy timeout_policy = CommandTimeoutPolicy::Hold;  // 指令异常时的处理策略。
-    // 诊断轮询间隔 [拍]：> 0 时实时线程每隔该拍数刷新一个关节的温度/电压（轮流）。
-    // 每次只增加一次通信往返，最坏额外耗时约 exchange_timeout_us；0 表示关闭。
+    // 诊断轮询间隔 [拍]：> 0 时每隔该拍数发起一次诊断查询（轮流选一个关节）。
+    // 查询只发送不等待，应答由批量接收循环顺带吸收，不占用控制周期的等待预算；
+    // 未启用批量通道时诊断轮询不生效；0 表示关闭。
     uint32_t diagnostics_interval_cycles = 0;
     JointLimits limits[kMaxHalJoints];   // 各关节安全限幅，下标与关节序号一致。
 };
@@ -253,9 +254,9 @@ private:
     // 输入：无。输出：无。
     void publishStates();
 
-    // 功能：按诊断间隔轮询一个关节的温度/电压并合并到本拍状态。
-    // 输入：无。输出：无；每次最多增加一次通信往返。
-    void refreshOneDiagnostic();
+    // 功能：异步发起一个关节的诊断查询（只发不等）。
+    // 输入：无。输出：无；应答由本拍或后续拍的接收循环吸收。
+    void triggerOneDiagnosticsQuery();
 
     // 功能：批量异步通道：先向全部关节下发指令帧，再统一收帧并按 ID 分发给对应驱动。
     // 输入：无。输出：无；未收到反馈的关节记为一次通信失败。

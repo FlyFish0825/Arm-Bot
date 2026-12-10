@@ -1059,6 +1059,42 @@ bool checkDiagnosticsConcurrency() {
     report("停止后 refreshDiagnostics 可用", hal.refreshDiagnostics(states) == DriverStatus::Ok);
     report("停止后诊断数据有效", isNear(states[0].voltage, 48.0, 0.2));
 
+    // 5. 诊断应答丢失不得影响控制周期与关节通信（异步查询不等待应答）。
+    {
+        RealManLoopbackTransport loss_transport({1, 2});
+        RealManJointDriver loss_driver_a(loss_transport, makeConfig(1));
+        RealManJointDriver loss_driver_b(loss_transport, makeConfig(2));
+        IJointDriver* loss_drivers[2] = {&loss_driver_a, &loss_driver_b};
+
+        ArmHalConfig loss_config;
+        loss_config.period_s = 0.001;
+        loss_config.thread_priority = 1;
+        loss_config.diagnostics_interval_cycles = 1;  // 每拍都发诊断查询。
+        ArmHal loss_hal(loss_config, loss_drivers, 2);
+        loss_hal.initializeAll();
+        loss_hal.enableAll();
+
+        loss_transport.setDropStateFeedback(true);  // 诊断应答全部丢失。
+        loss_hal.start(&positionCallback, nullptr);
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        const arm_hal::RealtimeLoop::Stats loss_stats = loss_hal.stats();
+        const uint64_t cycles = loss_stats.cycle_count;
+        const uint64_t comm_count = loss_hal.commStats(0).count;
+        loss_hal.stop();
+
+        JointState loss_snapshot[2] = {};
+        loss_hal.copyStates(loss_snapshot);
+        std::printf("    诊断应答丢失 100 ms：周期数 %llu，关节 1 通信次数 %llu，"
+                    "最大单拍 %.1f us\n",
+                    static_cast<unsigned long long>(cycles),
+                    static_cast<unsigned long long>(comm_count), loss_stats.max_exec_ns / 1000.0);
+        report("诊断丢应答不影响控制周期数", cycles > 80 && cycles < 120);
+        report("诊断丢应答不计为关节通信失败", comm_count >= cycles - 2);
+        report("诊断丢应答时关节状态仍有效",
+               loss_snapshot[0].valid && loss_snapshot[1].valid);
+        report("诊断丢应答不触发安全事件", !loss_hal.safetyTripped());
+    }
+
     return true;
 }
 

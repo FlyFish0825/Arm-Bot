@@ -110,9 +110,10 @@ public:
     DriverStatus emergencyStop() override;                                 // 立即去使能并锁定运动指令。
     DriverStatus exchange(const JointCommand& command, JointState& feedback) override;  // 周期伺服一问一答。
     DriverStatus sendCommand(const JointCommand& command) override;                    // 非阻塞下发。
-    bool parseFeedback(const CanFdFrame& frame, JointState& feedback) override;        // 解析本关节反馈帧。
+    FeedbackKind parseFeedback(const CanFdFrame& frame, JointState& feedback) override;  // 解析本关节反馈帧。
     ICanFdTransport* transport() override;                                             // 暴露传输链路。
-    DriverStatus queryDiagnostics(JointState& state) override;                         // 单次往返诊断查询。
+    DriverStatus queryDiagnostics(JointState& state) override;                         // 同步诊断查询。
+    DriverStatus sendDiagnosticsQuery() override;                                      // 异步诊断查询。
     ControlMode mode() const override;                                     // 最近一次已知的驱动器工作模式。
     uint8_t jointId() const override;                                      // 本实例绑定的模块 ID。
     void setReplyTimeoutUs(uint32_t timeout_us) override;                  // 设置应答超时。

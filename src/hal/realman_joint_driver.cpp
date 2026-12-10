@@ -566,31 +566,34 @@ DriverStatus RealManJointDriver::sendCommand(const JointCommand& command) {
 
 // 功能：解析一帧属于本关节的反馈帧。
 // 输入：frame - 总线上收到的一帧。
-// 输出：属于本关节且解析成功返回 true 并写入 feedback；否则返回 false。
-// 说明：状态反馈帧（ID+0x700）不含速度，批量模式下不再补读速度寄存器，速度填 0。
-bool RealManJointDriver::parseFeedback(const CanFdFrame& frame, JointState& feedback) {
+// 输出：Servo/State 表示属于本关节且解析成功并写入 feedback；None 表示与本关节无关。
+// 说明：状态反馈帧（ID+0x700）不含速度，速度填 0。
+FeedbackKind RealManJointDriver::parseFeedback(const CanFdFrame& frame, JointState& feedback) {
     if (!initialized_) {
-        return false;
+        return FeedbackKind::None;
     }
     const uint32_t servo_id = config_.joint_id + realman_frame::kServoFeedbackOffset;
     const uint32_t state_id = config_.joint_id + realman_frame::kStateFeedbackOffset;
 
     JointState parsed;
+    FeedbackKind kind = FeedbackKind::None;
     if (frame.id == servo_id) {
         if (!parseServoFeedback(frame, config_.current_unit_a, config_.torque_constant, parsed)) {
-            return false;
+            return FeedbackKind::None;
         }
         parsed.temperature = temperature_c_;
         parsed.voltage = voltage_v_;
+        kind = FeedbackKind::Servo;
     } else if (frame.id == state_id) {
         if (!parseStateFeedback(frame, config_.current_unit_a, config_.torque_constant, parsed)) {
-            return false;
+            return FeedbackKind::None;
         }
-        parsed.velocity = 0.0;  // 状态帧不含速度，批量模式不再补读速度寄存器。
+        parsed.velocity = 0.0;  // 状态帧不含速度。
         temperature_c_ = parsed.temperature;
         voltage_v_ = parsed.voltage;
+        kind = FeedbackKind::State;
     } else {
-        return false;
+        return FeedbackKind::None;
     }
 
     parsed.mode = mode_;
@@ -599,7 +602,7 @@ bool RealManJointDriver::parseFeedback(const CanFdFrame& frame, JointState& feed
     parsed.timestamp_ns = steadyNowNs();
     parsed.valid = true;
     feedback = parsed;
-    return true;
+    return kind;
 }
 
 // 功能：暴露本驱动使用的传输链路，供上层做统一收帧。
@@ -608,9 +611,9 @@ ICanFdTransport* RealManJointDriver::transport() {
     return &transport_;
 }
 
-// 功能：查询一次诊断数据（温度、电压），只做一次通信往返。
+// 功能：查询一次诊断数据（温度、电压），同步等待应答；仅用于非实时路径。
 // 输入：无。输出：state - 写入温度、电压与故障等状态帧字段；返回值 - Ok / Timeout 等。
-// 说明：状态反馈帧不含速度，velocity 填 0；由实时线程按间隔调用，避免伺服路径多两次往返。
+// 说明：状态反馈帧不含速度，velocity 填 0。
 DriverStatus RealManJointDriver::queryDiagnostics(JointState& state) {
     state.valid = false;
     if (!initialized_) {
@@ -627,11 +630,26 @@ DriverStatus RealManJointDriver::queryDiagnostics(JointState& state) {
     if (status != DriverStatus::Ok) {
         return status;
     }
-    if (!parseFeedback(reply, state)) {
+    if (parseFeedback(reply, state) == FeedbackKind::None) {
         return DriverStatus::ProtocolError;
     }
     state.velocity = 0.0;
     return DriverStatus::Ok;
+}
+
+// 功能：异步发起一次诊断查询：只发送状态查询帧，不等待应答。
+// 输入：无。输出：Ok 表示查询帧已写入总线；TransportError 表示发送失败。
+// 说明：应答由实时线程的接收循环按 FeedbackKind::State 吸收，不阻塞控制周期。
+DriverStatus RealManJointDriver::sendDiagnosticsQuery() {
+    if (!initialized_) {
+        return DriverStatus::NotInitialized;
+    }
+    waitGuardTime();
+    CanFdFrame request;
+    request.id = config_.joint_id + realman_frame::kStateQueryOffset;
+    request.dlc = 0;
+    return transport_.send(request, config_.reply_timeout_us) ? DriverStatus::Ok
+                                                              : DriverStatus::TransportError;
 }
 
 // 功能：查询最近一次已知的驱动器工作模式。

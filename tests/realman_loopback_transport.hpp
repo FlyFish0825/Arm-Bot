@@ -50,6 +50,10 @@ public:
     // 输入：drop - true 表示不生成任何应答。输出：无。
     void setDropResponses(bool drop);
 
+    // 功能：只丢弃诊断状态应答帧（ID+0x700），伺服反馈照常返回。
+    // 输入：drop - true 表示不生成状态反馈应答。输出：无。
+    void setDropStateFeedback(bool drop);
+
     // 功能：给指定模块注入故障码（同时写入错误寄存器与反馈帧）。
     // 输入：joint_id - 模块 ID；fault_code - 16 位错误码。输出：无。
     void setFaultCode(uint8_t joint_id, uint16_t fault_code);
@@ -126,6 +130,7 @@ private:
     size_t reply_count_ = 0;                 // 队列中待取走的应答帧数量。
     bool open_ = false;                      // 模拟总线是否已打开。
     bool drop_responses_ = false;            // 是否丢弃全部应答帧。
+    bool drop_state_feedback_ = false;       // 是否只丢弃诊断状态应答帧。
     size_t sent_frames_ = 0;                 // 累计收到的指令帧数量。
 };
 

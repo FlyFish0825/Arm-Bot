@@ -495,19 +495,19 @@ void ArmHal::cycleStep() {
         }
     }
 
+    // 4.5) 诊断查询异步发起：只发一帧、不等待，应答由本拍或后续拍的接收循环吸收。
+    if (config_.diagnostics_interval_cycles > 0) {
+        if (++diagnostics_counter_ >= config_.diagnostics_interval_cycles) {
+            diagnostics_counter_ = 0;
+            triggerOneDiagnosticsQuery();
+        }
+    }
+
     // 5) 下发指令并取回本拍反馈；非 Ready 状态强制只读，避免误发运动指令。
     if (batch_enabled_) {
         exchangeBatch();
     } else {
         exchangeSequential();
-    }
-
-    // 5.5) 诊断轮询：按间隔轮流刷新一个关节的温度/电压（每拍最多一次往返）。
-    if (config_.diagnostics_interval_cycles > 0) {
-        if (++diagnostics_counter_ >= config_.diagnostics_interval_cycles) {
-            diagnostics_counter_ = 0;
-            refreshOneDiagnostic();
-        }
     }
 
     // 6) 本拍全部关节数据接收完成：先通知回调，再发布快照。
@@ -542,7 +542,9 @@ void ArmHal::exchangeBatch() {
         }
     }
 
-    // 5.2 统一接收：在超时预算内收帧，按 ID 分发给对应驱动解析。
+    // 5.2 统一接收：在超时预算内收帧，按帧类型分发：
+    //     伺服反馈结束对应关节的等待；诊断状态帧只合并温度/电压，不结束等待、不覆盖速度。
+    const bool expect_state = read_only;
     const uint64_t deadline =
         batch_start + static_cast<uint64_t>(config_.exchange_timeout_us) * 1000ULL;
     while (pending_count > 0) {
@@ -556,26 +558,42 @@ void ArmHal::exchangeBatch() {
             break;
         }
         for (size_t i = 0; i < joint_count_; ++i) {
-            if (!pending[i]) {
+            JointState feedback;
+            const FeedbackKind kind = drivers_[i]->parseFeedback(frame, feedback);
+            if (kind == FeedbackKind::None) {
                 continue;
             }
-            JointState feedback;
-            if (drivers_[i]->parseFeedback(frame, feedback)) {
+
+            if (kind == FeedbackKind::Servo) {
                 states_[i] = feedback;
-                pending[i] = false;
-                --pending_count;
-                comm_failures_[i] = 0;
-                // 记录从批量开始到本关节反馈到达的耗时。
-                const uint64_t elapsed = steadyNowNs() - batch_start;
-                JointCommStats& comm = comm_stats_[i];
-                comm.last_ns = elapsed;
-                comm.total_ns += elapsed;
-                ++comm.count;
-                if (elapsed > comm.max_ns) {
-                    comm.max_ns = elapsed;
+                if (!expect_state && pending[i]) {
+                    pending[i] = false;
+                    --pending_count;
+                    // 记录从批量开始到本关节伺服反馈到达的耗时。
+                    const uint64_t elapsed = steadyNowNs() - batch_start;
+                    JointCommStats& comm = comm_stats_[i];
+                    comm.last_ns = elapsed;
+                    comm.total_ns += elapsed;
+                    ++comm.count;
+                    if (elapsed > comm.max_ns) {
+                        comm.max_ns = elapsed;
+                    }
                 }
-                break;
+                comm_failures_[i] = 0;
+            } else {
+                // 诊断状态帧：只合并慢变量与故障位，避免覆盖伺服反馈的速度与位置。
+                states_[i].temperature = feedback.temperature;
+                states_[i].voltage = feedback.voltage;
+                states_[i].fault_code = feedback.fault_code;
+                states_[i].fault = feedback.fault;
+                if (expect_state && pending[i]) {
+                    states_[i] = feedback;  // 只读模式下状态帧就是主反馈（速度字段为 0）。
+                    pending[i] = false;
+                    --pending_count;
+                    comm_failures_[i] = 0;
+                }
             }
+            break;
         }
     }
 
@@ -740,20 +758,15 @@ void ArmHal::publishStates() {
     published_.publish();
 }
 
-// 功能：按诊断间隔轮询一个关节的温度/电压并合并到本拍状态。
-// 输入：无。输出：无；每次最多增加一次通信往返。
-void ArmHal::refreshOneDiagnostic() {
+// 功能：异步发起一个关节的诊断查询（只发不等）。
+// 输入：无。输出：无；应答由本拍或后续拍的接收循环吸收。
+void ArmHal::triggerOneDiagnosticsQuery() {
     if (joint_count_ == 0) {
         return;
     }
     const size_t joint = diagnostics_joint_;
     diagnostics_joint_ = (diagnostics_joint_ + 1) % joint_count_;
-    JointState diagnostic;
-    if (drivers_[joint]->queryDiagnostics(diagnostic) == DriverStatus::Ok) {
-        // 状态帧不含速度，只合并慢变量，避免覆盖伺服反馈的速度与位置。
-        states_[joint].temperature = diagnostic.temperature;
-        states_[joint].voltage = diagnostic.voltage;
-    }
+    drivers_[joint]->sendDiagnosticsQuery();
 }
 
 }  // namespace arm_hal
