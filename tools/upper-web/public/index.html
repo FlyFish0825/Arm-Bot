@@ -1,0 +1,122 @@
+<!doctype html>
+<!-- ArmBot 本地上位机。三维视图与双臂点动面板共用 ABCP 遥测状态。 -->
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark">
+    <title>ArmBot 双臂上位机</title>
+    <link rel="stylesheet" href="/style.css">
+    <script type="importmap">
+        {"imports":{"three":"/three/build/three.module.js","three/addons/":"/three/examples/jsm/"}}
+    </script>
+    <script type="module" src="/app.mjs"></script>
+</head>
+<body>
+    <header class="masthead">
+        <div class="brand"><span class="brand-mark" aria-hidden="true"></span><strong>ArmBot</strong><span class="divider"></span><span>双臂上位机</span></div>
+        <div class="connection"><span id="source" class="badge">ABCP V1.0</span><span id="link-state" class="link-state" data-state="idle"><i></i><span>等待连接</span></span></div>
+    </header>
+    <main>
+        <div class="title-row">
+            <div><h1>机器人控制台</h1><p id="endpoint">ABCP V1.0</p></div>
+            <button id="connect" type="button" data-action="connect">连接板卡</button>
+        </div>
+        <div class="workspace">
+            <section class="viewport panel" aria-labelledby="view-title">
+                <header class="panel-header">
+                    <div><h2 id="view-title">轮足机器人模型</h2><p>scene.urdf</p></div>
+                    <button id="reset-view" type="button" title="重置三维视角">重置视角</button>
+                </header>
+                <div id="viewport" role="img" aria-label="双臂随遥测更新的轮足机器人三维模型">
+                    <div id="model-status" class="view-label">正在加载模型</div>
+                </div>
+                <footer class="view-footer">
+                    <span><i class="arm-dot left-color"></i>左臂</span><span><i class="arm-dot right-color"></i>右臂</span>
+                    <span class="view-help">拖动旋转 · 滚轮缩放</span>
+                </footer>
+            </section>
+            <section class="panel operation" aria-labelledby="control-title">
+                <header class="panel-header"><div><h2 id="control-title">关节控制</h2><p>按住 + / − 点动，松开停止</p></div><span class="unit">角度 °</span></header>
+                <div class="status-row">
+                    <div><span>安全状态</span><strong id="safety">—</strong></div>
+                    <div><span>控制模式</span><strong id="mode">—</strong></div>
+                    <div><span>有效关节</span><strong id="valid-joints">0 / 14</strong></div>
+                </div>
+                <div class="arms">
+                    <div><h3><i class="arm-dot left-color"></i>左臂</h3><div id="left-joints"></div></div>
+                    <div><h3><i class="arm-dot right-color"></i>右臂</h3><div id="right-joints"></div></div>
+                </div>
+                <div class="operation-actions">
+                    <button type="button" data-action="position" disabled>位置模式</button>
+                    <button type="button" class="primary" data-action="arm" disabled>使能</button>
+                    <button type="button" data-action="disarm" disabled>去使能</button>
+                    <button type="button" class="stop" data-action="stop" disabled>停止</button>
+                </div>
+                <div class="operation-foot">
+                    <p id="notice" role="status">等待 ABCP 遥测</p>
+                    <button type="button" data-action="reset" hidden disabled>故障复位</button>
+                </div>
+            </section>
+        </div>
+        <div class="grippers">
+            <section class="panel gripper" aria-labelledby="gripper-left-title">
+                <header class="panel-header">
+                    <div><h2 id="gripper-left-title">左夹爪</h2><p>TG9801 触觉夹爪 · 3.118 板端 RS-485</p></div>
+                    <span class="unit">开度 %</span>
+                </header>
+                <div class="gripper-status">
+                    <div><span>连接</span><strong id="gripper-left-link">—</strong></div>
+                    <div><span>实测开度</span><strong id="gripper-left-position">—</strong></div>
+                    <div><span>目标开度</span><strong id="gripper-left-target">—</strong></div>
+                    <div><span>夹持力</span><strong id="gripper-left-force">—</strong></div>
+                    <div><span>状态</span><strong id="gripper-left-motion">—</strong></div>
+                </div>
+                <div class="gripper-controls">
+                    <div class="gripper-slider">
+                        <input id="gripper-left-range" type="range" min="0" max="100" step="0.1" value="100"
+                               aria-label="左夹爪目标开度">
+                        <output id="gripper-left-range-value">100%</output>
+                    </div>
+                    <div class="gripper-fields">
+                        <label>速度 %<input id="gripper-left-speed" type="number" min="1" max="100" step="1" value="35"></label>
+                        <label>力度 %<input id="gripper-left-force-input" type="number" min="0" max="100" step="1" value="30"></label>
+                        <button id="gripper-left-open" type="button">全开</button>
+                        <button id="gripper-left-close" type="button">闭合</button>
+                        <button id="gripper-left-send" type="button" class="primary">发送</button>
+                    </div>
+                    <p id="gripper-left-notice" role="status">等待连接</p>
+                </div>
+            </section>
+            <section class="panel gripper" aria-labelledby="gripper-right-title">
+                <header class="panel-header">
+                    <div><h2 id="gripper-right-title">右夹爪</h2><p>TG9801 触觉夹爪 · 3.182 ZeroMQ 桥</p></div>
+                    <span class="unit">开度 %</span>
+                </header>
+                <div class="gripper-status">
+                    <div><span>连接</span><strong id="gripper-right-link">—</strong></div>
+                    <div><span>实测开度</span><strong id="gripper-right-position">—</strong></div>
+                    <div><span>目标开度</span><strong id="gripper-right-target">—</strong></div>
+                    <div><span>夹持力</span><strong id="gripper-right-force">—</strong></div>
+                    <div><span>状态</span><strong id="gripper-right-motion">—</strong></div>
+                </div>
+                <div class="gripper-controls">
+                    <div class="gripper-slider">
+                        <input id="gripper-right-range" type="range" min="0" max="100" step="0.1" value="100"
+                               aria-label="右夹爪目标开度">
+                        <output id="gripper-right-range-value">100%</output>
+                    </div>
+                    <div class="gripper-fields">
+                        <label>速度 %<input id="gripper-right-speed" type="number" min="1" max="100" step="1" value="35"></label>
+                        <label>力度 %<input id="gripper-right-force-input" type="number" min="0" max="100" step="1" value="30"></label>
+                        <button id="gripper-right-open" type="button">全开</button>
+                        <button id="gripper-right-close" type="button">闭合</button>
+                        <button id="gripper-right-send" type="button" class="primary">发送</button>
+                    </div>
+                    <p id="gripper-right-notice" role="status">等待连接</p>
+                </div>
+            </section>
+        </div>
+    </main>
+</body>
+</html>

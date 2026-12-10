@@ -1,0 +1,131 @@
+/* 双臂工作台布局。颜色标识左右臂与联网状态，关节值用等宽数字。 */
+:root {
+    font-family: "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+    color: #edf3f9;
+    background: #0b1018;
+    font-size: 16px;
+    --surface: #111925;
+    --border: #273447;
+    --secondary: #9aaec5;
+    --cyan: #6dd8c7;
+    --blue: #82aafa;
+    --red: #ffa5a5;
+}
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 320px; }
+button { font: inherit; }
+.masthead {
+    height: 64px; padding: 0 clamp(18px, 4vw, 56px); background: #0e1520;
+    border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 12px;
+}
+.brand, .connection { display: flex; align-items: center; gap: 13px; white-space: nowrap; }
+.brand strong { font-size: 1.15rem; letter-spacing: -.025em; }
+.brand > span:last-child { color: var(--secondary); font-size: .875rem; }
+.brand-mark {
+    width: 24px; height: 24px; display: block; border: 2px solid var(--cyan); border-radius: 7px;
+    background: linear-gradient(135deg, transparent 44%, var(--cyan) 45% 53%, transparent 54%);
+}
+.divider { width: 1px; height: 20px; background: var(--border); }
+.badge {
+    border: 1px solid var(--border); color: var(--secondary); border-radius: 5px;
+    padding: 5px 8px; font: .75rem ui-monospace, Consolas, monospace;
+}
+.link-state { display: flex; align-items: center; gap: 7px; color: var(--secondary); font-size: .875rem; }
+.link-state i, .arm-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: currentColor; flex: none; }
+.link-state[data-state="online"] { color: var(--cyan); }
+.link-state[data-state="error"] { color: var(--red); }
+main { max-width: 1560px; padding: 0 clamp(18px, 4vw, 56px) 32px; margin: auto; }
+.title-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 30px 0 21px; }
+h1, h2, h3, p { margin: 0; }
+h1 { font-size: clamp(1.45rem, 3vw, 2rem); line-height: 1.25; font-weight: 650; }
+.title-row p, .panel-header p { margin-top: 7px; color: var(--secondary); font-size: .875rem; }
+.workspace { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(400px, 1fr); gap: 18px; }
+.panel { border: 1px solid var(--border); border-radius: 12px; background: var(--surface); min-width: 0; }
+.panel-header { display: flex; justify-content: space-between; align-items: center; padding: 17px 19px; gap: 12px; }
+h2 { font-size: 1.0625rem; line-height: 1.3; font-weight: 650; }
+button {
+    display: inline-flex; align-items: center; justify-content: center; background: #1b2738;
+    color: #e3edf7; border: 1px solid #34445b; border-radius: 6px; padding: 0 12px; min-height: 36px;
+    white-space: nowrap; font-size: .875rem; cursor: pointer;
+}
+button:hover:not(:disabled) { background: #2b3d56; border-color: #7793b5; }
+button:focus-visible { outline: 2px solid var(--cyan); outline-offset: 3px; }
+button:disabled { opacity: .45; cursor: default; }
+button[hidden] { display: none; }
+button.primary { background: var(--cyan); border-color: var(--cyan); color: #0c2425; font-weight: 650; }
+button.primary:hover:not(:disabled) { background: #a1e8dc; }
+button.stop { color: var(--red); background: #35202a; border-color: #653b48; }
+button.stop:hover:not(:disabled) { background: #52303d; }
+.viewport { display: flex; flex-direction: column; }
+#viewport {
+    position: relative; min-height: 450px; flex: 1; overflow: hidden;
+    background: radial-gradient(ellipse at 48% 42%, #202c3f, #131d2b 64%, #0f1722);
+    border-block: 1px solid var(--border);
+}
+#viewport canvas { display: block; width: 100%; height: 100%; position: absolute; inset: 0; touch-action: none; }
+.view-label {
+    position: absolute; z-index: 1; left: 16px; top: 15px; pointer-events: none; padding: 7px 10px;
+    border: 1px solid #3a4960; border-radius: 6px; background: #101827e8; color: #d4dfeb; font-size: .875rem;
+}
+.view-footer { display: flex; align-items: center; gap: 16px; padding: 12px 17px; color: var(--secondary); font-size: .875rem; }
+.view-footer span { display: inline-flex; align-items: center; gap: 7px; }
+.view-help { margin-left: auto; }
+.left-color { color: var(--cyan); }
+.right-color { color: var(--blue); }
+.unit { color: var(--secondary); font-size: .875rem; white-space: nowrap; }
+.status-row { display: grid; grid-template-columns: 1.1fr 1fr 1fr; border-block: 1px solid var(--border); background: #0f1723; }
+.status-row div { display: grid; gap: 7px; padding: 11px 14px; min-width: 0; }
+.status-row div + div { border-left: 1px solid var(--border); }
+.status-row span { color: var(--secondary); font-size: .8125rem; }
+.status-row strong { font-size: .875rem; font-weight: 600; min-height: 1.25em; }
+.arms { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; padding: 16px 18px 0; }
+.arms h3 { min-height: 27px; display: flex; align-items: center; gap: 7px; font-size: .9375rem; }
+.joint { display: grid; grid-template-columns: 1.55rem minmax(2.5rem, 1fr) 1.8rem 1.8rem; gap: 5px; align-items: center; min-height: 40px; border-bottom: 1px solid #263244; }
+.joint-label { color: var(--secondary); font: .875rem ui-monospace, Consolas, monospace; }
+.joint-angle { font: .875rem ui-monospace, Consolas, monospace; text-align: right; padding-right: 4px; }
+.joint-angle[data-valid="false"] { color: var(--secondary); }
+.joint button { height: 28px; min-height: 28px; padding: 0; touch-action: none; user-select: none; font-size: 1rem; }
+.joint button[data-held="true"] { color: #0b2027; background: var(--cyan); }
+.operation-actions { display: grid; grid-template-columns: 1.18fr 1fr 1fr 1fr; gap: 7px; padding: 16px 18px 9px; }
+.operation-actions button { padding-inline: 5px; }
+.operation-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 18px 13px; min-height: 41px; }
+#notice { color: var(--secondary); font-size: .875rem; overflow-wrap: anywhere; }
+#notice[data-error="true"] { color: var(--red); }
+.grippers { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-top: 18px; }
+.gripper { min-width: 0; }
+.gripper-status { display: grid; grid-template-columns: repeat(5, 1fr); border-block: 1px solid var(--border); background: #0f1723; }
+.gripper-status div { display: grid; gap: 7px; padding: 11px 14px; min-width: 0; }
+.gripper-status div + div { border-left: 1px solid var(--border); }
+.gripper-status span { color: var(--secondary); font-size: .8125rem; }
+.gripper-status strong { font-size: .875rem; font-weight: 600; min-height: 1.25em; }
+.gripper-controls { display: grid; gap: 12px; padding: 14px 18px 15px; }
+.gripper-slider { display: flex; align-items: center; gap: 14px; }
+.gripper-slider input { flex: 1; accent-color: var(--cyan); }
+.gripper-slider output { min-width: 4.5ch; text-align: right; font: .875rem ui-monospace, Consolas, monospace; }
+.gripper-fields { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
+.gripper-fields label { display: grid; gap: 6px; color: var(--secondary); font-size: .8125rem; }
+.gripper-fields input {
+    width: 88px; min-height: 34px; padding: 0 9px; border-radius: 6px;
+    border: 1px solid #34445b; background: #0f1723; color: #e3edf7; font: inherit;
+}
+.gripper-fields input:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+.gripper-controls p { color: var(--secondary); font-size: .875rem; overflow-wrap: anywhere; }
+.gripper-controls p[data-error="true"] { color: var(--red); }
+@media (max-width: 920px) {
+    .workspace { grid-template-columns: minmax(0, 1fr); }
+    #viewport { min-height: clamp(330px, 57vw, 530px); }
+    .grippers { grid-template-columns: minmax(0, 1fr); }
+    .gripper-status { grid-template-columns: repeat(3, 1fr); }
+    .gripper-status div:nth-child(4) { border-left: 0; }
+}
+@media (max-width: 420px) {
+    .brand { gap: 8px; }
+    .brand > span:last-child, .divider, .view-help { display: none !important; }
+    .arms, .operation-actions, .operation-foot { padding-inline: 10px; }
+    .arms { gap: 9px; }
+    .joint { grid-template-columns: 1.25rem minmax(2.4rem,1fr) 1.65rem 1.65rem; gap: 3px; }
+    .joint-angle { padding-right: 0; font-size: .8125rem; }
+    .gripper-status { grid-template-columns: repeat(2, 1fr); }
+    .gripper-status div:nth-child(3n) { border-left: 0; }
+    .gripper-controls { padding-inline: 10px; }
+}
