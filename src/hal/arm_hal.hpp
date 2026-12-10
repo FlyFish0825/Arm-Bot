@@ -258,7 +258,7 @@ private:
     // 输入：无。输出：无；应答由本拍或后续拍的接收循环吸收。
     void triggerOneDiagnosticsQuery();
 
-    // 功能：批量异步通道：先向全部关节下发指令帧，再统一收帧并按 ID 分发给对应驱动。
+    // 功能：批量异步通道：先向全部关节下发指令帧，再按传输链路分组统一收帧。
     // 输入：无。输出：无；未收到反馈的关节记为一次通信失败。
     void exchangeBatch();
 
@@ -271,6 +271,15 @@ private:
     IJointDriver* drivers_[kMaxJoints] = {};  // 关节驱动指针（不持有所有权）。
     RealtimeLoop loop_;                   // 固定周期实时调度器。
     bool batch_enabled_ = false;          // 批量异步通道是否可用（构造时判定）。
+
+    // 按传输链路分组的批量收包结构：同一链路内的应答可以重叠返回。
+    struct BatchGroup {
+        ICanFdTransport* transport = nullptr;  // 该组的传输链路。
+        size_t count = 0;                      // 组内关节数。
+        uint8_t members[kMaxJoints] = {};      // 组内关节下标。
+    };
+    BatchGroup batch_groups_[kMaxJoints];      // 分组表（最多每关节单独一组）。
+    size_t batch_group_count_ = 0;             // 分组数。
 
     ArmControlCallback callback_ = nullptr;  // 周期控制回调。
     void* callback_user_ = nullptr;          // 回调上下文。

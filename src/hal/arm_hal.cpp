@@ -64,12 +64,29 @@ ArmHal::ArmHal(const ArmHalConfig& config, IJointDriver* const* drivers, size_t 
         }
     }
 
-    // 批量异步通道要求所有驱动暴露同一条传输链路，否则退回逐关节同步问答。
+    // 批量异步通道：按传输链路分组；同一链路内的关节应答可以重叠返回。
+    // 要求每个驱动都暴露传输链路，否则退回逐关节同步问答。
     if (config_.batch_feedback) {
-        ICanFdTransport* shared = drivers_[0]->transport();
-        batch_enabled_ = shared != nullptr;
-        for (size_t i = 1; i < count && batch_enabled_; ++i) {
-            batch_enabled_ = drivers_[i]->transport() == shared;
+        bool usable = true;
+        for (size_t i = 0; i < count && usable; ++i) {
+            usable = drivers_[i]->transport() != nullptr;
+        }
+        if (usable) {
+            for (size_t i = 0; i < count; ++i) {
+                ICanFdTransport* transport = drivers_[i]->transport();
+                size_t group = 0;
+                while (group < batch_group_count_ &&
+                       batch_groups_[group].transport != transport) {
+                    ++group;
+                }
+                if (group == batch_group_count_) {
+                    batch_groups_[group].transport = transport;
+                    batch_groups_[group].count = 0;
+                    ++batch_group_count_;
+                }
+                batch_groups_[group].members[batch_groups_[group].count++] = static_cast<uint8_t>(i);
+            }
+            batch_enabled_ = true;
         }
     }
 }
@@ -517,83 +534,95 @@ void ArmHal::cycleStep() {
     publishStates();
 }
 
-// 功能：批量异步通道：先向全部关节下发指令帧，再统一收帧并按 ID 分发给对应驱动。
+// 功能：批量异步通道：先向全部关节下发指令帧，再按传输链路分组统一收帧。
 // 输入：无。输出：无；未收到反馈的关节记为一次通信失败。
 void ArmHal::exchangeBatch() {
     const bool read_only = safety_state_.load(std::memory_order_acquire) != SafetyState::Ready;
-    ICanFdTransport* transport = drivers_[0]->transport();
 
     // 5.1 全部下发：发送后不等待，让各关节的应答在总线上重叠返回。
     bool pending[kMaxJoints] = {};
-    size_t pending_count = 0;
+    bool expect_state_reply[kMaxJoints] = {};  // 本拍发出状态查询帧的关节期望状态反馈。
     const uint64_t batch_start = steadyNowNs();
     for (size_t i = 0; i < joint_count_; ++i) {
         JointCommand command = commands_[i];
         if (read_only) {
             command.valid = false;
         }
-        const DriverStatus status = drivers_[i]->sendCommand(command);
+        bool sent_motion = false;
+        const DriverStatus status = drivers_[i]->sendCommand(command, &sent_motion);
         if (status == DriverStatus::Ok) {
             pending[i] = true;
-            ++pending_count;
+            expect_state_reply[i] = !sent_motion;
         } else {
             states_[i].valid = false;
             ++comm_failures_[i];
         }
     }
 
-    // 5.2 统一接收：在超时预算内收帧，按帧类型分发：
-    //     伺服反馈结束对应关节的等待；诊断状态帧只合并温度/电压，不结束等待、不覆盖速度。
-    const bool expect_state = read_only;
-    const uint64_t deadline =
-        batch_start + static_cast<uint64_t>(config_.exchange_timeout_us) * 1000ULL;
-    while (pending_count > 0) {
-        const uint64_t now = steadyNowNs();
-        if (now >= deadline) {
-            break;
-        }
-        CanFdFrame frame;
-        const uint32_t remain_us = static_cast<uint32_t>((deadline - now) / 1000ULL) + 1;
-        if (!transport->receive(frame, remain_us)) {
-            break;
-        }
-        for (size_t i = 0; i < joint_count_; ++i) {
-            JointState feedback;
-            const FeedbackKind kind = drivers_[i]->parseFeedback(frame, feedback);
-            if (kind == FeedbackKind::None) {
-                continue;
+    // 5.2 按链路分组收帧：同组应答重叠返回；按本拍实际发出的帧类型匹配反馈：
+    //     伺服帧等伺服反馈，状态查询帧等状态反馈；未匹配的反馈只合并慢变量。
+    //    每组独立使用 exchange_timeout 预算：两总线共用"整批 3 ms"会把发送耗时挤进等待预算。
+    for (size_t g = 0; g < batch_group_count_; ++g) {
+        const BatchGroup& group = batch_groups_[g];
+        const uint64_t deadline =
+            steadyNowNs() + static_cast<uint64_t>(config_.exchange_timeout_us) * 1000ULL;
+        // 统计本组仍在等待的关节数。
+        const auto remaining = [&pending, &group] {
+            size_t count = 0;
+            for (size_t m = 0; m < group.count; ++m) {
+                if (pending[group.members[m]]) {
+                    ++count;
+                }
             }
-
-            if (kind == FeedbackKind::Servo) {
-                states_[i] = feedback;
-                if (!expect_state && pending[i]) {
-                    pending[i] = false;
-                    --pending_count;
-                    // 记录从批量开始到本关节伺服反馈到达的耗时。
-                    const uint64_t elapsed = steadyNowNs() - batch_start;
-                    JointCommStats& comm = comm_stats_[i];
-                    comm.last_ns = elapsed;
-                    comm.total_ns += elapsed;
-                    ++comm.count;
-                    if (elapsed > comm.max_ns) {
-                        comm.max_ns = elapsed;
+            return count;
+        };
+        while (remaining() > 0) {
+            const uint64_t now = steadyNowNs();
+            if (now >= deadline) {
+                break;
+            }
+            CanFdFrame frame;
+            const uint32_t remain_us = static_cast<uint32_t>((deadline - now) / 1000ULL) + 1;
+            if (!group.transport->receive(frame, remain_us)) {
+                break;
+            }
+            for (size_t m = 0; m < group.count; ++m) {
+                const size_t i = group.members[m];
+                JointState feedback;
+                const FeedbackKind kind = drivers_[i]->parseFeedback(frame, feedback);
+                if (kind == FeedbackKind::None) {
+                    continue;
+                }
+                if (kind == FeedbackKind::Servo) {
+                    states_[i] = feedback;
+                    if (!expect_state_reply[i] && pending[i]) {
+                        pending[i] = false;
+                        // 记录从批量开始到本关节伺服反馈到达的耗时。
+                        const uint64_t elapsed = steadyNowNs() - batch_start;
+                        JointCommStats& comm = comm_stats_[i];
+                        comm.last_ns = elapsed;
+                        comm.total_ns += elapsed;
+                        ++comm.count;
+                        if (elapsed > comm.max_ns) {
+                            comm.max_ns = elapsed;
+                        }
+                    }
+                    comm_failures_[i] = 0;
+                } else {
+                    if (expect_state_reply[i] && pending[i]) {
+                        states_[i] = feedback;  // 本拍发的是状态查询帧：状态帧即主反馈（速度字段为 0）。
+                        pending[i] = false;
+                        comm_failures_[i] = 0;
+                    } else {
+                        // 诊断状态帧：只合并慢变量与故障位，避免覆盖伺服反馈的速度与位置。
+                        states_[i].temperature = feedback.temperature;
+                        states_[i].voltage = feedback.voltage;
+                        states_[i].fault_code = feedback.fault_code;
+                        states_[i].fault = feedback.fault;
                     }
                 }
-                comm_failures_[i] = 0;
-            } else {
-                // 诊断状态帧：只合并慢变量与故障位，避免覆盖伺服反馈的速度与位置。
-                states_[i].temperature = feedback.temperature;
-                states_[i].voltage = feedback.voltage;
-                states_[i].fault_code = feedback.fault_code;
-                states_[i].fault = feedback.fault;
-                if (expect_state && pending[i]) {
-                    states_[i] = feedback;  // 只读模式下状态帧就是主反馈（速度字段为 0）。
-                    pending[i] = false;
-                    --pending_count;
-                    comm_failures_[i] = 0;
-                }
+                break;
             }
-            break;
         }
     }
 

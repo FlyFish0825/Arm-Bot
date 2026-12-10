@@ -109,7 +109,8 @@ public:
     DriverStatus resetFault() override;                                    // 写清除错误标志。
     DriverStatus emergencyStop() override;                                 // 立即去使能并锁定运动指令。
     DriverStatus exchange(const JointCommand& command, JointState& feedback) override;  // 周期伺服一问一答。
-    DriverStatus sendCommand(const JointCommand& command) override;                    // 非阻塞下发。
+    DriverStatus sendCommand(const JointCommand& command,
+                             bool* sent_motion = nullptr) override;                        // 非阻塞下发。
     FeedbackKind parseFeedback(const CanFdFrame& frame, JointState& feedback) override;  // 解析本关节反馈帧。
     ICanFdTransport* transport() override;                                             // 暴露传输链路。
     DriverStatus queryDiagnostics(JointState& state) override;                         // 同步诊断查询。

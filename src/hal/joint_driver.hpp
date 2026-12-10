@@ -81,10 +81,10 @@ public:
 
     // 功能：非阻塞下发一帧指令，发送后立即返回，不等待反馈。
     // 输入：command - 本拍关节指令；valid 为 false 或关节未使能时改发状态查询帧。
-    // 输出：Ok 表示指令帧已写入总线；TransportError 表示发送失败；
-    //       指令类型不支持（如未配置力矩常数）时自动降级为状态查询帧并返回 Ok。
+    // 输出：sent_motion - 可选输出：true 表示本拍发出的是伺服帧（等伺服反馈），
+    //       false 表示发出的是状态查询帧（等状态反馈）；返回值 - Ok 表示已写入总线。
     // 说明：若本拍需要切换工作模式，会先同步写一次模式寄存器（仅模式切换拍阻塞）。
-    virtual DriverStatus sendCommand(const JointCommand& command) = 0;
+    virtual DriverStatus sendCommand(const JointCommand& command, bool* sent_motion = nullptr) = 0;
 
     // 功能：解析一帧属于本关节的反馈帧。
     // 输入：frame - 总线上收到的一帧。

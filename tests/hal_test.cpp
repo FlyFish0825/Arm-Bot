@@ -1095,6 +1095,32 @@ bool checkDiagnosticsConcurrency() {
         report("诊断丢应答不触发安全事件", !loss_hal.safetyTripped());
     }
 
+    // 4. 两条独立链路分组批量：每个传输各 1 关节，批量通道仍可用。
+    {
+        RealManLoopbackTransport bus_a({1});
+        RealManLoopbackTransport bus_b({2});
+        RealManJointDriver driver_a(bus_a, makeConfig(1));
+        RealManJointDriver driver_b(bus_b, makeConfig(2));
+        IJointDriver* drivers[2] = {&driver_a, &driver_b};
+
+        ArmHalConfig config;
+        config.period_s = 0.001;
+        config.batch_feedback = true;
+        ArmHal hal(config, drivers, 2);
+        hal.initializeAll();
+        hal.enableAll();
+        hal.start(&positionCallback, nullptr);
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        hal.stop();
+
+        JointState snapshot[2] = {};
+        hal.copyStates(snapshot);
+        report("双链路分组批量：两关节反馈有效", snapshot[0].valid && snapshot[1].valid);
+        report("双链路分组批量：位置收敛",
+               isNear(snapshot[0].position, 0.1, 0.01) && isNear(snapshot[1].position, 0.1, 0.01));
+        report("双链路分组批量：未触发安全事件", !hal.safetyTripped());
+    }
+
     return true;
 }
 

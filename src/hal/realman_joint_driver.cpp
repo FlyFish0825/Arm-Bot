@@ -513,7 +513,10 @@ DriverStatus RealManJointDriver::exchange(const JointCommand& command, JointStat
 // 输入：command - 本拍关节指令。
 // 输出：Ok 表示指令帧已写入总线；TransportError 表示发送失败。
 // 说明：需要切换工作模式时先同步写一次模式寄存器（仅模式切换拍阻塞）。
-DriverStatus RealManJointDriver::sendCommand(const JointCommand& command) {
+DriverStatus RealManJointDriver::sendCommand(const JointCommand& command, bool* sent_motion) {
+    if (sent_motion != nullptr) {
+        *sent_motion = false;
+    }
     if (!initialized_) {
         return DriverStatus::NotInitialized;
     }
@@ -561,6 +564,9 @@ DriverStatus RealManJointDriver::sendCommand(const JointCommand& command) {
         writeInt32Le(request.data, target);
     }
 
+    if (sent_motion != nullptr) {
+        *sent_motion = motion_allowed;  // 告知上层本拍应等待伺服反馈还是状态反馈。
+    }
     waitGuardTime();
     return transport_.send(request, config_.reply_timeout_us) ? DriverStatus::Ok
                                                               : DriverStatus::TransportError;
