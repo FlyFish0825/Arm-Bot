@@ -316,19 +316,21 @@ DriverStatus RealManJointDriver::enable() {
         return status;
     }
 
-    // 回读使能标志确认驱动器真的进入使能状态。
-    uint16_t readback = 0;
-    status = readRegisters(realman_reg::kSysEnableDriver, 1, &readback);
-    if (status != DriverStatus::Ok) {
-        return status;
+    // 回读确认：驱动器使能状态异步生效，写完立即读可能仍为 0，最多轮询约 50 ms。
+    for (int attempt = 0; attempt < 10; ++attempt) {
+        uint16_t readback = 0;
+        status = readRegisters(realman_reg::kSysEnableDriver, 1, &readback);
+        if (status != DriverStatus::Ok) {
+            return status;
+        }
+        if (readback != 0) {
+            enabled_ = true;
+            estopped_ = false;
+            return DriverStatus::Ok;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
-    if (readback == 0) {
-        return DriverStatus::Rejected;
-    }
-
-    enabled_ = true;
-    estopped_ = false;
-    return DriverStatus::Ok;
+    return DriverStatus::Rejected;
 }
 
 // 功能：关闭电机输出；协议要求去使能后等待 5 ms 才能下发下一条指令。
