@@ -8,6 +8,7 @@
 
 #include "hal/joint_driver.hpp"
 #include "hal/realtime_loop.hpp"
+#include "hal/triple_buffer.hpp"
 
 #include <atomic>
 #include <cstddef>
@@ -76,6 +77,9 @@ struct ArmHalConfig {
     uint64_t state_max_age_ns = 0;        // 状态数据最大允许年龄 [ns]；0 表示不检查。
     uint64_t command_timeout_ns = 0;      // 指令超时阈值 [ns]；0 表示关闭指令超时保护。
     CommandTimeoutPolicy timeout_policy = CommandTimeoutPolicy::Hold;  // 指令异常时的处理策略。
+    // 诊断轮询间隔 [拍]：> 0 时实时线程每隔该拍数刷新一个关节的温度/电压（轮流）。
+    // 每次只增加一次通信往返，最坏额外耗时约 exchange_timeout_us；0 表示关闭。
+    uint32_t diagnostics_interval_cycles = 0;
     JointLimits limits[kMaxHalJoints];   // 各关节安全限幅，下标与关节序号一致。
 };
 
@@ -139,14 +143,20 @@ public:
     // 输入：无。输出：全部成功返回 Ok；否则返回第一个失败关节的错误码。
     DriverStatus resetFaultAll();
 
-    // 功能：逐关节主动查询状态（非周期场景；实时循环运行时不得调用）。
+    // 功能：逐关节主动查询状态（非周期场景；实时循环运行时返回 Rejected）。
     // 输入：无。输出：states - 长度至少 jointCount() 的数组；返回第一个失败关节的错误码。
     DriverStatus readAll(JointState* states);
 
-    // 功能：逐关节下发一帧指令并取回反馈（非周期场景；实时循环运行时不得调用）。
+    // 功能：逐关节下发一帧指令并取回反馈（非周期场景；实时循环运行时返回 Rejected）。
     // 输入：commands - 长度至少 jointCount() 的指令数组。
     // 输出：feedback - 可为空；非空时写入各关节反馈；返回第一个失败关节的错误码。
     DriverStatus writeAll(const JointCommand* commands, JointState* feedback);
+
+    // 功能：主动刷新一次诊断数据（温度、电压），非实时路径专用；实时循环运行时返回 Rejected。
+    // 输入：无。输出：states - 可为空，非空时写入各关节诊断状态；返回第一个失败关节的错误码。
+    // 说明：实时循环运行时诊断由实时线程按 diagnostics_interval_cycles 轮询并通过快照发布，
+    //       非实时线程只能读取快照，不得直接操作驱动对象。
+    DriverStatus refreshDiagnostics(JointState* states);
 
     // 功能：紧急停止全部关节；可在任意线程调用，实时循环运行时由下一拍执行。
     // 输入：无。输出：无。
@@ -239,9 +249,13 @@ private:
     // 输出：无；指令被修正或按策略触发安全事件。
     void applyCommandSafety(size_t index, const JointState& state, uint64_t now);
 
-    // 功能：把实时线程内的状态快照发布给外部线程（锁竞争时跳过本拍发布）。
+    // 功能：把实时线程内的状态快照发布给外部线程（三缓冲，无锁无等待）。
     // 输入：无。输出：无。
     void publishStates();
+
+    // 功能：按诊断间隔轮询一个关节的温度/电压并合并到本拍状态。
+    // 输入：无。输出：无；每次最多增加一次通信往返。
+    void refreshOneDiagnostic();
 
     // 功能：批量异步通道：先向全部关节下发指令帧，再统一收帧并按 ID 分发给对应驱动。
     // 输入：无。输出：无；未收到反馈的关节记为一次通信失败。
@@ -276,12 +290,23 @@ private:
     std::atomic<bool> disable_requested_{false};  // 外部线程请求去使能。
     std::atomic<bool> external_enabled_{false};  // 是否使用外部注入指令。
     std::atomic<size_t> last_failed_joint_{kMaxJoints};  // 最近一次 enableAll() 失败的关节序号。
+    uint32_t diagnostics_counter_ = 0;   // 诊断轮询计数（实时线程私有）。
+    size_t diagnostics_joint_ = 0;       // 下一个要刷新诊断的关节序号（实时线程私有）。
 
-    // 与外部线程共享的数据：实时线程只用 try_lock，锁竞争时沿用上一拍内容。
-    mutable std::mutex shared_mutex_;         // 保护下面三组共享数据。
-    JointState published_states_[kMaxJoints];  // 对外发布的状态快照。
-    JointCommStats published_comm_stats_[kMaxJoints];  // 对外发布的通信耗时统计。
-    JointCommand external_commands_[kMaxJoints];  // 外部注入的指令缓存。
+    // 对外发布的状态与通信统计快照：实时线程是唯一写者，非实时线程读。
+    struct PublishedSnapshot {
+        JointState states[kMaxJoints];    // 各关节状态。
+        JointCommStats comm[kMaxJoints];  // 各关节通信耗时统计。
+    };
+    // 外部注入指令快照：非实时线程是唯一写者，实时线程读。
+    struct CommandSnapshot {
+        JointCommand commands[kMaxJoints];  // 各关节指令。
+    };
+
+    mutable TripleBuffer<PublishedSnapshot> published_;  // 状态快照（无锁三缓冲）。
+    TripleBuffer<CommandSnapshot> external_snapshot_;    // 外部指令快照（无锁三缓冲）。
+    mutable std::mutex reader_mutex_;      // 仅串行化非实时读侧的多读者，实时线程从不获取。
+    JointCommand external_cache_[kMaxJoints];  // 写者私有：保证未提供的关节保持上一次指令。
 };
 
 }  // namespace arm_hal

@@ -608,6 +608,32 @@ ICanFdTransport* RealManJointDriver::transport() {
     return &transport_;
 }
 
+// 功能：查询一次诊断数据（温度、电压），只做一次通信往返。
+// 输入：无。输出：state - 写入温度、电压与故障等状态帧字段；返回值 - Ok / Timeout 等。
+// 说明：状态反馈帧不含速度，velocity 填 0；由实时线程按间隔调用，避免伺服路径多两次往返。
+DriverStatus RealManJointDriver::queryDiagnostics(JointState& state) {
+    state.valid = false;
+    if (!initialized_) {
+        return DriverStatus::NotInitialized;
+    }
+
+    CanFdFrame request;
+    request.id = config_.joint_id + realman_frame::kStateQueryOffset;
+    request.dlc = 0;
+
+    CanFdFrame reply;
+    const DriverStatus status =
+        transact(request, config_.joint_id + realman_frame::kStateFeedbackOffset, reply);
+    if (status != DriverStatus::Ok) {
+        return status;
+    }
+    if (!parseFeedback(reply, state)) {
+        return DriverStatus::ProtocolError;
+    }
+    state.velocity = 0.0;
+    return DriverStatus::Ok;
+}
+
 // 功能：查询最近一次已知的驱动器工作模式。
 // 输入：无。输出：HAL 控制模式。
 ControlMode RealManJointDriver::mode() const {

@@ -190,9 +190,12 @@ DriverStatus ArmHal::resetFaultAll() {
     return first_error;
 }
 
-// 功能：逐关节主动查询状态（非周期场景；实时循环运行时不得调用）。
+// 功能：逐关节主动查询状态（非周期场景；实时循环运行时返回 Rejected）。
 // 输入：无。输出：states - 各关节状态；返回第一个失败关节的错误码。
 DriverStatus ArmHal::readAll(JointState* states) {
+    if (loop_.running()) {
+        return DriverStatus::Rejected;  // 驱动对象由实时线程独占。
+    }
     DriverStatus first_error = DriverStatus::Ok;
     for (size_t i = 0; i < joint_count_; ++i) {
         JointState state;
@@ -209,10 +212,13 @@ DriverStatus ArmHal::readAll(JointState* states) {
     return first_error;
 }
 
-// 功能：逐关节下发一帧指令并取回反馈（非周期场景；实时循环运行时不得调用）。
+// 功能：逐关节下发一帧指令并取回反馈（非周期场景；实时循环运行时返回 Rejected）。
 // 输入：commands - 各关节指令。
 // 输出：feedback - 可为空；返回第一个失败关节的错误码。
 DriverStatus ArmHal::writeAll(const JointCommand* commands, JointState* feedback) {
+    if (loop_.running()) {
+        return DriverStatus::Rejected;  // 驱动对象由实时线程独占。
+    }
     DriverStatus first_error = DriverStatus::Ok;
     for (size_t i = 0; i < joint_count_; ++i) {
         JointState state;
@@ -231,6 +237,26 @@ DriverStatus ArmHal::writeAll(const JointCommand* commands, JointState* feedback
         }
     }
     publishStates();
+    return first_error;
+}
+
+// 功能：主动刷新一次诊断数据（温度、电压），非实时路径专用；实时循环运行时返回 Rejected。
+// 输入：无。输出：states - 可为空，非空时写入各关节诊断状态；返回第一个失败关节的错误码。
+DriverStatus ArmHal::refreshDiagnostics(JointState* states) {
+    if (loop_.running()) {
+        return DriverStatus::Rejected;  // 实时线程是驱动对象的唯一调用者。
+    }
+    DriverStatus first_error = DriverStatus::Ok;
+    for (size_t i = 0; i < joint_count_; ++i) {
+        JointState state;
+        const DriverStatus status = drivers_[i]->queryDiagnostics(state);
+        if (status != DriverStatus::Ok && first_error == DriverStatus::Ok) {
+            first_error = status;
+        }
+        if (states != nullptr) {
+            states[i] = state;
+        }
+    }
     return first_error;
 }
 
@@ -306,22 +332,27 @@ void ArmHal::setFeedbackCallback(ArmFeedbackCallback callback, void* user) {
     feedback_user_ = user;
 }
 
-// 功能：由外部线程注入本拍指令。
-// 输入：commands - 指令数组；count - 指令个数（不足 jointCount() 的部分保持不变）。
+// 功能：由外部线程注入本拍指令（无锁三缓冲，写者须为同一线程）。
+// 输入：commands - 指令数组；count - 指令个数（不足 jointCount() 的部分保持上一次的值）。
 // 输出：无；时间戳为 0 的指令按当前时刻补齐。
 void ArmHal::setExternalCommands(const JointCommand* commands, size_t count) {
     if (commands == nullptr) {
         return;
     }
     const uint64_t now = steadyNowNs();
-    std::lock_guard<std::mutex> lock(shared_mutex_);
     const size_t n = count < joint_count_ ? count : joint_count_;
+    // 写者私有缓存合并本次更新，保证未提供的关节保持上一次指令。
     for (size_t i = 0; i < n; ++i) {
-        external_commands_[i] = commands[i];
-        if (external_commands_[i].timestamp_ns == 0) {
-            external_commands_[i].timestamp_ns = now;
+        external_cache_[i] = commands[i];
+        if (external_cache_[i].timestamp_ns == 0) {
+            external_cache_[i].timestamp_ns = now;
         }
     }
+    CommandSnapshot& snapshot = external_snapshot_.write();
+    for (size_t i = 0; i < joint_count_; ++i) {
+        snapshot.commands[i] = external_cache_[i];
+    }
+    external_snapshot_.publish();
 }
 
 // 功能：选择指令来源：true 使用外部注入指令，false 使用周期回调计算指令。
@@ -342,8 +373,10 @@ JointCommStats ArmHal::commStats(size_t index) const {
     if (index >= joint_count_) {
         return JointCommStats();
     }
-    std::lock_guard<std::mutex> lock(shared_mutex_);
-    return published_comm_stats_[index];
+    std::lock_guard<std::mutex> lock(reader_mutex_);  // 仅串行化非实时读侧。
+    PublishedSnapshot snapshot;
+    published_.read(snapshot);
+    return snapshot.comm[index];
 }
 
 // 功能：查询最近一次 enableAll() 失败的关节序号。
@@ -352,15 +385,17 @@ size_t ArmHal::lastFailedJoint() const {
     return last_failed_joint_.load(std::memory_order_acquire);
 }
 
-// 功能：读取最近一次发布的关节状态快照（可在任意线程调用）。
+// 功能：读取最近一次发布的关节状态快照（可在任意线程调用，读侧无锁）。
 // 输入：无。输出：states - 各关节状态；成功取得快照返回 true。
 bool ArmHal::copyStates(JointState* states) const {
     if (states == nullptr) {
         return false;
     }
-    std::lock_guard<std::mutex> lock(shared_mutex_);
+    std::lock_guard<std::mutex> lock(reader_mutex_);  // 仅串行化非实时读侧。
+    PublishedSnapshot snapshot;
+    published_.read(snapshot);
     for (size_t i = 0; i < joint_count_; ++i) {
-        states[i] = published_states_[i];
+        states[i] = snapshot.states[i];
     }
     return true;
 }
@@ -441,12 +476,11 @@ void ArmHal::cycleStep() {
     const bool motion_allowed = safety_state_.load(std::memory_order_acquire) == SafetyState::Ready;
     if (motion_allowed) {
         if (external_enabled_.load(std::memory_order_acquire)) {
-            // 锁竞争时沿用上一拍指令，避免实时线程阻塞在互斥锁上。
-            if (shared_mutex_.try_lock()) {
-                for (size_t i = 0; i < joint_count_; ++i) {
-                    commands_[i] = external_commands_[i];
-                }
-                shared_mutex_.unlock();
+            // 无锁读取外部指令快照；新数据由写者通过三缓冲发布。
+            CommandSnapshot snapshot;
+            external_snapshot_.read(snapshot);
+            for (size_t i = 0; i < joint_count_; ++i) {
+                commands_[i] = snapshot.commands[i];
             }
         } else if (callback_ != nullptr) {
             callback_(callback_user_, states_, commands_, joint_count_);
@@ -466,6 +500,14 @@ void ArmHal::cycleStep() {
         exchangeBatch();
     } else {
         exchangeSequential();
+    }
+
+    // 5.5) 诊断轮询：按间隔轮流刷新一个关节的温度/电压（每拍最多一次往返）。
+    if (config_.diagnostics_interval_cycles > 0) {
+        if (++diagnostics_counter_ >= config_.diagnostics_interval_cycles) {
+            diagnostics_counter_ = 0;
+            refreshOneDiagnostic();
+        }
     }
 
     // 6) 本拍全部关节数据接收完成：先通知回调，再发布快照。
@@ -687,15 +729,30 @@ void ArmHal::applyCommandSafety(size_t index, const JointState& state, uint64_t 
     last_valid_commands_[index] = command;
 }
 
-// 功能：把实时线程内的状态快照发布给外部线程（锁竞争时跳过本拍发布）。
+// 功能：把实时线程内的状态快照发布给外部线程（三缓冲，无锁无等待）。
 // 输入：无。输出：无。
 void ArmHal::publishStates() {
-    if (shared_mutex_.try_lock()) {
-        for (size_t i = 0; i < joint_count_; ++i) {
-            published_states_[i] = states_[i];
-            published_comm_stats_[i] = comm_stats_[i];
-        }
-        shared_mutex_.unlock();
+    PublishedSnapshot& snapshot = published_.write();
+    for (size_t i = 0; i < joint_count_; ++i) {
+        snapshot.states[i] = states_[i];
+        snapshot.comm[i] = comm_stats_[i];
+    }
+    published_.publish();
+}
+
+// 功能：按诊断间隔轮询一个关节的温度/电压并合并到本拍状态。
+// 输入：无。输出：无；每次最多增加一次通信往返。
+void ArmHal::refreshOneDiagnostic() {
+    if (joint_count_ == 0) {
+        return;
+    }
+    const size_t joint = diagnostics_joint_;
+    diagnostics_joint_ = (diagnostics_joint_ + 1) % joint_count_;
+    JointState diagnostic;
+    if (drivers_[joint]->queryDiagnostics(diagnostic) == DriverStatus::Ok) {
+        // 状态帧不含速度，只合并慢变量，避免覆盖伺服反馈的速度与位置。
+        states_[joint].temperature = diagnostic.temperature;
+        states_[joint].voltage = diagnostic.voltage;
     }
 }
 

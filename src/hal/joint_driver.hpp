@@ -89,6 +89,15 @@ public:
     // 输入：无。输出：传输链路指针；驱动不暴露链路时返回 nullptr。
     virtual ICanFdTransport* transport() = 0;
 
+    // ---- 诊断通道：实时线程是驱动对象的唯一调用者 ----
+
+    // 功能：查询一次诊断数据（温度、电压等慢变量），只做一次通信往返。
+    // 输入：无。
+    // 输出：state - 诊断数据有效时写入 temperature/voltage 与时间戳；返回值 - Ok / Timeout 等。
+    // 说明：由实时线程按固定间隔轮询，结果通过快照发布给非实时线程；
+    //       非实时线程不得在实时循环运行时直接调用本接口或驱动对象上的其他方法。
+    virtual DriverStatus queryDiagnostics(JointState& state) = 0;
+
     // 功能：查询驱动器当前实际工作模式。
     // 输入：无。输出：驱动器反馈的工作模式（通信异常时返回最近一次已知值）。
     virtual ControlMode mode() const = 0;
