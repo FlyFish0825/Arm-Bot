@@ -59,7 +59,7 @@ struct JointCommStats {
 
 // 机械臂硬件抽象层配置。
 struct ArmHalConfig {
-    double period_s = 0.001;              // 控制周期 [s]，1 kHz 对应 0.001。
+    double period_s = 0.001;              // 初始控制周期 [s]，1 kHz 对应 0.001；运行中可用 setPeriod() 修改。
     int thread_priority = 0;              // 实时线程优先级；<= 0 表示不调整。
     bool elevate_process_priority = false;  // Windows 下是否提升进程优先级类。
     uint32_t max_comm_failures = 3;       // 单关节连续通信失败上限，超过判定为通信超时。
@@ -81,6 +81,13 @@ struct ArmHalConfig {
 // 约束：回调在实时线程内执行，不得分配堆内存、不得阻塞。
 using ArmControlCallback = void (*)(void* user, const JointState* states, JointCommand* commands,
                                     size_t count);
+
+// 数据接收完成回调：本拍全部关节数据接收阶段结束后、发布快照前，在实时线程内调用一次。
+// 输入：user - 回调上下文；states - 本拍各关节最新反馈（未收到反馈的关节 valid 为 false）；
+//       count - 关节数。
+// 输出：无。
+// 约束：与周期控制回调相同——不得分配堆内存、不得阻塞；不得修改 states。
+using ArmFeedbackCallback = void (*)(void* user, const JointState* states, size_t count);
 
 // 机械臂硬件抽象层：统一管理多个关节驱动并提供 1 kHz 级实时控制循环。
 class ArmHal {
@@ -157,6 +164,22 @@ public:
     // 输入：无。输出：运行中返回 true。
     bool running() const;
 
+    // 功能：运行时修改控制周期（频率），下一拍生效；批量/同步通信与安全约束同步使用新周期。
+    // 输入：period_s - 新周期 [s]，须为有限正数；小于 100 us 时按 100 us 处理。
+    // 输出：成功返回 true；参数非法返回 false 并保持原周期。
+    bool setPeriod(double period_s);
+
+    // 功能：查询当前控制周期。
+    // 输入：无。输出：周期 [s]。
+    double period() const;
+
+    // 功能：注册“本拍全部关节数据接收完成”回调；在 start() 之前设置。
+    // 输入：callback - 回调函数（可为空表示注销）；user - 回调上下文指针。
+    // 输出：无。
+    // 说明：回调在实时线程内、全部关节反馈接收完成后调用一次，
+    //       可通过各关节 valid 字段判断本拍是否收到该关节反馈。
+    void setFeedbackCallback(ArmFeedbackCallback callback, void* user);
+
     // 功能：由外部线程注入本拍指令（回调为空或需要外部轨迹时使用）。
     // 输入：commands - 指令数组；count - 指令个数（不足 jointCount() 的部分保持不变）。
     // 输出：无；指令时间戳为 0 时由本函数按当前时刻补齐。
@@ -232,6 +255,8 @@ private:
 
     ArmControlCallback callback_ = nullptr;  // 周期控制回调。
     void* callback_user_ = nullptr;          // 回调上下文。
+    ArmFeedbackCallback feedback_callback_ = nullptr;  // 数据接收完成回调。
+    void* feedback_user_ = nullptr;                    // 数据接收完成回调上下文。
 
     // 实时线程私有数据：循环外不得直接访问。
     JointState states_[kMaxJoints];          // 各关节最新反馈状态。

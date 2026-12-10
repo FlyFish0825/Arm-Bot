@@ -55,6 +55,16 @@ public:
     // 输入：无。输出：运行中返回 true。
     bool running() const;
 
+    // 功能：运行时修改控制周期，下一拍生效。
+    // 输入：period_s - 新周期 [s]，须为有限正数且不小于 100 us。
+    // 输出：设置成功返回 true；参数非法返回 false（保持原周期）。
+    // 说明：可从任意线程调用；新周期从当前拍起点重新对齐，不产生追赶突发。
+    bool setPeriod(double period_s);
+
+    // 功能：查询当前控制周期。
+    // 输入：无。输出：周期 [s]。
+    double period() const;
+
     // 功能：读取当前统计快照（无锁，可在任意线程随时调用）。
     // 输入：无。输出：统计快照副本。
     Stats stats() const;
@@ -77,7 +87,7 @@ private:
     void sleepUntilNs(uint64_t target_ns);
 
     Config config_;                          // 循环配置（构造后不再修改）。
-    uint64_t period_ns_ = 1000000;           // 控制周期 [ns]。
+    std::atomic<uint64_t> period_ns_{1000000};  // 控制周期 [ns]；运行时可改，实时线程每拍读取。
     Step step_ = nullptr;                    // 单拍回调。
     void* user_ = nullptr;                   // 回调上下文。
     std::thread thread_;                     // 实时线程句柄。

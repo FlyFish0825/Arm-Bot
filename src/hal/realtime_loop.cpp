@@ -3,6 +3,7 @@
 
 #include "hal/hal_time.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 #if defined(_WIN32)
@@ -18,6 +19,9 @@
 namespace arm_hal {
 
 namespace {
+
+// 允许的最小控制周期 [ns]：100 us（10 kHz），防止误设成过小周期把 CPU 打满。
+constexpr uint64_t kMinPeriodNs = 100000ULL;
 
 // 功能：无锁更新原子最大值。
 // 输入：target - 原子变量；value - 本次观测值。输出：无。
@@ -46,10 +50,11 @@ RealtimeLoop::RealtimeLoop(const Config& config) : config_(config) {
     if (!std::isfinite(period_s) || period_s <= 0.0) {
         period_s = 0.001;
     }
-    period_ns_ = static_cast<uint64_t>(period_s * 1.0e9);
-    if (period_ns_ == 0) {
-        period_ns_ = 1000000ULL;
+    uint64_t ns = static_cast<uint64_t>(period_s * 1.0e9);
+    if (ns < kMinPeriodNs) {
+        ns = kMinPeriodNs;
     }
+    period_ns_.store(ns, std::memory_order_release);
     min_period_ns_.store(UINT64_MAX, std::memory_order_relaxed);
 }
 
@@ -96,6 +101,27 @@ bool RealtimeLoop::running() const {
     return running_.load(std::memory_order_acquire);
 }
 
+// 功能：运行时修改控制周期，下一拍生效。
+// 输入：period_s - 新周期 [s]，须为有限正数；小于 100 us 时按 100 us 处理。
+// 输出：设置成功返回 true；参数非法（非有限或 <= 0）返回 false 并保持原周期。
+bool RealtimeLoop::setPeriod(double period_s) {
+    if (!std::isfinite(period_s) || period_s <= 0.0) {
+        return false;
+    }
+    uint64_t ns = static_cast<uint64_t>(period_s * 1.0e9);
+    if (ns < kMinPeriodNs) {
+        ns = kMinPeriodNs;
+    }
+    period_ns_.store(ns, std::memory_order_release);
+    return true;
+}
+
+// 功能：查询当前控制周期。
+// 输入：无。输出：周期 [s]。
+double RealtimeLoop::period() const {
+    return static_cast<double>(period_ns_.load(std::memory_order_acquire)) * 1.0e-9;
+}
+
 // 功能：读取当前统计快照（无锁，可在任意线程随时调用）。
 // 输入：无。输出：统计快照副本；尚无周期数据时最小周期为 0。
 RealtimeLoop::Stats RealtimeLoop::stats() const {
@@ -133,7 +159,8 @@ void RealtimeLoop::run() {
                                          TIMER_ALL_ACCESS);
 #endif
 
-    uint64_t next_deadline = steadyNowNs() + period_ns_;  // 下一拍的计划起点 [ns]。
+    uint64_t current_period = period_ns_.load(std::memory_order_acquire);  // 本拍使用的周期 [ns]。
+    uint64_t next_deadline = steadyNowNs() + current_period;  // 下一拍的计划起点 [ns]。
     uint64_t last_start = 0;                              // 上一拍实际起点 [ns]。
     bool has_last_start = false;                          // 是否已有上一拍起点可做差。
 
@@ -165,14 +192,22 @@ void RealtimeLoop::run() {
         total_exec_ns_.fetch_add(exec_ns, std::memory_order_relaxed);
         cycle_count_.fetch_add(1, std::memory_order_relaxed);
 
-        // 下一拍按绝对时间栅格推进：迟到后不改变长期节拍，平均频率保持 1 kHz。
-        next_deadline += period_ns_;
+        // 周期可能在运行中被修改：新周期从本拍起点重新对齐，避免追赶突发。
+        const uint64_t new_period = period_ns_.load(std::memory_order_acquire);
+        if (new_period != current_period) {
+            current_period = new_period;
+            next_deadline = start + current_period;
+            continue;
+        }
+
+        // 下一拍按绝对时间栅格推进：迟到后不改变长期节拍，平均频率保持稳定。
+        next_deadline += current_period;
         if (end > next_deadline) {
             // 本拍结束时刻已经晚于下一拍计划起点：记一次超时。
             overrun_count_.fetch_add(1, std::memory_order_relaxed);
             // 落后超过一个周期时重新对齐，避免连续补拍造成指令堆积。
-            if (end >= next_deadline + period_ns_) {
-                next_deadline = end + period_ns_;
+            if (end >= next_deadline + current_period) {
+                next_deadline = end + current_period;
             }
         }
     }

@@ -10,6 +10,7 @@
 #endif
 
 #include <atomic>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -829,6 +830,83 @@ bool checkBatchChannel() {
     return true;
 }
 
+// 数据接收完成回调探针：统计调用次数、数据有效性与最后一拍位置。
+struct FeedbackProbe {
+    std::atomic<uint64_t> count{0};        // 回调调用次数。
+    std::atomic<bool> all_valid{true};     // 是否每次回调的所有关节数据都有效。
+    std::atomic<double> last_position{0.0};  // 最后一次回调中关节 1 的位置 [rad]。
+};
+
+// 功能：数据接收完成回调：统计调用次数与数据有效性。
+// 输入：user - FeedbackProbe 指针；states - 本拍各关节反馈；count - 关节数。输出：无。
+void feedbackProbeCallback(void* user, const JointState* states, size_t count) {
+    auto* probe = static_cast<FeedbackProbe*>(user);
+    probe->count.fetch_add(1, std::memory_order_relaxed);
+    for (size_t i = 0; i < count; ++i) {
+        if (!states[i].valid) {
+            probe->all_valid.store(false, std::memory_order_relaxed);
+        }
+    }
+    if (count > 0) {
+        probe->last_position.store(states[0].position, std::memory_order_relaxed);
+    }
+}
+
+// 功能：核对运行时修改周期与数据接收完成回调。
+// 输入：无。输出：全部检查通过返回 true。
+bool checkRuntimePeriodAndFeedback() {
+    std::printf("运行时周期修改与数据接收完成回调\n");
+
+    RealManLoopbackTransport transport({1, 2});
+    RealManJointDriver driver_a(transport, makeConfig(1));
+    RealManJointDriver driver_b(transport, makeConfig(2));
+    IJointDriver* drivers[2] = {&driver_a, &driver_b};
+
+    ArmHalConfig config;
+    config.period_s = 0.001;
+    ArmHal hal(config, drivers, 2);
+    hal.initializeAll();
+    hal.enableAll();
+
+    // 1. 非法周期被拒绝且不改变当前周期。
+    report("setPeriod(0) 被拒绝", !hal.setPeriod(0.0));
+    report("setPeriod(-1) 被拒绝", !hal.setPeriod(-1.0));
+    report("非法调用后周期保持 1 ms", isNear(hal.period(), 0.001, 1e-9));
+
+    // 2. 运行中修改周期：前半段 1 ms、后半段 2 ms，拍数应大致减半。
+    FeedbackProbe probe;
+    hal.setFeedbackCallback(&feedbackProbeCallback, &probe);
+
+    hal.start(&positionCallback, nullptr);
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    const uint64_t cycles_1ms = hal.stats().cycle_count;
+
+    report("运行中修改周期成功", hal.setPeriod(0.002));
+    report("周期已更新为 2 ms", isNear(hal.period(), 0.002, 1e-9));
+    const uint64_t cycles_before_2ms = hal.stats().cycle_count;
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    const uint64_t cycles_2ms = hal.stats().cycle_count - cycles_before_2ms;
+    hal.stop();
+
+    std::printf("    1 ms 段 %llu 拍，2 ms 段 %llu 拍\n",
+                static_cast<unsigned long long>(cycles_1ms),
+                static_cast<unsigned long long>(cycles_2ms));
+    report("1 ms 段拍数符合预期", cycles_1ms > 120 && cycles_1ms < 180);
+    report("2 ms 段拍数约为 1 ms 段的一半", cycles_2ms > 80 && cycles_2ms < 130);
+
+    // 3. 数据接收完成回调：每拍调用一次，数据为当前拍反馈且有效。
+    std::printf("    回调次数 %llu，最后一拍关节 1 位置 %.4f rad\n",
+                static_cast<unsigned long long>(probe.count.load()), probe.last_position.load());
+    report("回调次数与周期数一致",
+           probe.count.load() >= hal.stats().cycle_count - 2 &&
+               probe.count.load() <= hal.stats().cycle_count);
+    report("回调中数据全部有效", probe.all_valid.load());
+    report("回调看到的是最新反馈（位置已收敛）", probe.last_position.load() > 0.08);
+
+    return true;
+}
+
 }  // namespace
 
 // 功能：HAL 验证测试入口。
@@ -841,6 +919,7 @@ int main() {
     checkThreadPriority();
     checkRealtimeFixes();
     checkBatchChannel();
+    checkRuntimePeriodAndFeedback();
     std::printf("%s\n", g_all_ok ? "HAL 测试全部通过" : "HAL 测试存在失败项");
     return g_all_ok ? 0 : 1;
 }

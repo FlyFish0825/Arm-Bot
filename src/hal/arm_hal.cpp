@@ -287,6 +287,25 @@ bool ArmHal::running() const {
     return loop_.running();
 }
 
+// 功能：运行时修改控制周期（频率），下一拍生效。
+// 输入：period_s - 新周期 [s]。输出：成功返回 true；参数非法返回 false。
+bool ArmHal::setPeriod(double period_s) {
+    return loop_.setPeriod(period_s);
+}
+
+// 功能：查询当前控制周期。
+// 输入：无。输出：周期 [s]。
+double ArmHal::period() const {
+    return loop_.period();
+}
+
+// 功能：注册“本拍全部关节数据接收完成”回调；在 start() 之前设置。
+// 输入：callback - 回调函数（可为空表示注销）；user - 回调上下文指针。输出：无。
+void ArmHal::setFeedbackCallback(ArmFeedbackCallback callback, void* user) {
+    feedback_callback_ = callback;
+    feedback_user_ = user;
+}
+
 // 功能：由外部线程注入本拍指令。
 // 输入：commands - 指令数组；count - 指令个数（不足 jointCount() 的部分保持不变）。
 // 输出：无；时间戳为 0 的指令按当前时刻补齐。
@@ -449,7 +468,10 @@ void ArmHal::cycleStep() {
         exchangeSequential();
     }
 
-    // 6) 发布状态快照，供非实时线程读取。
+    // 6) 本拍全部关节数据接收完成：先通知回调，再发布快照。
+    if (feedback_callback_ != nullptr) {
+        feedback_callback_(feedback_user_, states_, joint_count_);
+    }
     publishStates();
 }
 
@@ -609,7 +631,7 @@ void ArmHal::applyCommandSafety(size_t index, const JointState& state, uint64_t 
                 // 没有历史时以当前反馈速度为基准，保证循环启动或模式重入的第一拍也不会跳变。
                 const double previous =
                     has_prev_velocity_[index] ? prev_velocity_[index] : state.velocity;
-                const double max_delta = limits.max_acceleration * config_.period_s;
+                const double max_delta = limits.max_acceleration * loop_.period();  // dt 取运行时周期。
                 const double delta = velocity - previous;
                 if (delta > max_delta) {
                     velocity = previous + max_delta;
