@@ -136,6 +136,28 @@ else()
     target_compile_options(ik_hal_integration_test PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
+# 板上只读探针：通过 SocketCAN 初始化单关节并读取状态（不使能、不发运动指令）。
+add_executable(board_probe tools/board_probe.cpp)
+target_include_directories(board_probe PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_features(board_probe PRIVATE cxx_std_17)
+target_link_libraries(board_probe PRIVATE arm_hal)
+if(MSVC)
+    target_compile_options(board_probe PRIVATE /W4 /utf-8)
+else()
+    target_compile_options(board_probe PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+# 板上小范围移动测试：单关节小幅往返，验证位置伺服与反馈链路。
+add_executable(board_move_test tools/board_move_test.cpp)
+target_include_directories(board_move_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_features(board_move_test PRIVATE cxx_std_17)
+target_link_libraries(board_move_test PRIVATE arm_hal)
+if(MSVC)
+    target_compile_options(board_move_test PRIVATE /W4 /utf-8)
+else()
+    target_compile_options(board_move_test PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
 # 仿真 SDK 只在启用仿真目标时查找和复制。
 if(NOT ARM_BUILD_SIMULATION)
     return()
