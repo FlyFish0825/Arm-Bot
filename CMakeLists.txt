@@ -136,6 +136,23 @@ else()
     target_compile_options(ik_hal_integration_test PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
+# L2 最小实时控制层：单臂位置参考生成与双 7 轴统一回调（C++17，不依赖 Ruckig）。
+add_executable(dual_arm_control_test
+    tests/dual_arm_control_test.cpp
+    tests/realman_loopback_transport.cpp
+)
+target_include_directories(dual_arm_control_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests"
+)
+target_compile_features(dual_arm_control_test PRIVATE cxx_std_17)
+target_link_libraries(dual_arm_control_test PRIVATE arm_hal)
+if(MSVC)
+    target_compile_options(dual_arm_control_test PRIVATE /W4 /utf-8)
+else()
+    target_compile_options(dual_arm_control_test PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
 # 板上只读探针：通过 SocketCAN 初始化单关节并读取状态（不使能、不发运动指令）。
 add_executable(board_probe tools/board_probe.cpp)
 target_include_directories(board_probe PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
