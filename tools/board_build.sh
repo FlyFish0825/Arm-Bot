@@ -15,6 +15,10 @@ $CXX -std=c++17 -O2 -pthread -Wall -Wextra -Wpedantic -Isrc \
 $CXX -std=c++17 -O2 -pthread -Wall -Wextra -Wpedantic -Isrc \
     $HAL_SRC tools/board_move_test.cpp -o build/board_move_test
 
+$CXX -std=c++17 -O2 -pthread -Wall -Wextra -Wpedantic -Isrc \
+    src/hal/hal_types.cpp src/hal/can_transport.cpp src/hal/socketcan_transport.cpp \
+    src/hal/realman_joint_driver.cpp tools/board_pipeline_test.cpp -o build/board_pipeline_test
+
 $CXX -std=c++17 -O2 -pthread -Wall -Wextra -Wpedantic -Isrc -Itools \
     $HAL_SRC tools/gripper_modbus.cpp tools/abcp_board_service.cpp -o build/abcp_service
 
