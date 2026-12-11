@@ -1,7 +1,7 @@
 // L2 最小实时控制层验证：单臂参考生成器的限速/限加速度、漏帧冻结与重对齐，
 // 以及双 7 轴控制器经 ArmHal 环回运行的收敛与安全状态。
 // 单位：位置 [rad]、速度 [rad/s]、加速度 [rad/s²]、周期 [s]。
-#include "control/dual_arm_control.hpp"
+#include "control/runtime/dual_arm_control.hpp"
 #include "hal/arm_hal.hpp"
 #include "hal/realman_joint_driver.hpp"
 #include "realman_loopback_transport.hpp"

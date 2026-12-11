@@ -1,10 +1,8 @@
-// L2 实时控制层的最小单臂位置参考生成器。
-// 职责：把上层目标位置转换为受速度、加速度约束的逐拍位置参考，并输出关节位置指令；
-//       不负责逆解、轨迹规划（时间最优）、碰撞检测与安全策略。
-// 实时性：control() 在 L1 实时线程内调用，不分配堆内存、不加锁、不阻塞。
-// 依赖：仅标准库与 L1 的关节数据类型、无锁三缓冲（arm_hal）。
-// 说明：本实现是分段二次位置轨迹（梯形速度包络），不是 Ruckig 的时间最优解；
-//       如需 jerk 约束或时间最优，可在 PC 侧生成轨迹后流式下发，或后续替换本文件内部实现。
+// L2 关节空间位置伺服控制器：把目标位置转换为受速度/加速度约束的逐拍位置参考。
+// 输出的是位置指令，位置闭环由驱动器内部完成；本控制器不做动力学、力矩或状态估计。
+// 线程约定：setTarget()/syncReference() 由单一非实时线程调用；
+//           step() 只由实时线程调用；jointFinished()/allFinished() 可在任意线程读取。
+// 实时性：step() 不分配堆内存、不加锁、不阻塞。
 #pragma once
 
 #include "hal/hal_types.hpp"
@@ -18,11 +16,9 @@
 
 namespace arm_control {
 
-// 单臂位置参考生成器：JointCount 个关节各自独立限速、限加速度，目标由外部线程更新。
-// 线程约定：setTarget() 只允许单一外部线程调用；control() 只由 L1 实时线程调用；
-//           jointFinished()/allFinished() 可在任意线程读取（原子标志）。
-template <size_t JointCount>
-class ArmController {
+// 单臂位置控制器：各关节独立限速、限加速度，目标由外部线程更新。
+template <std::size_t JointCount>
+class JointPositionController {
     static_assert(JointCount > 0, "JointCount must be positive");
 
 public:
@@ -36,37 +32,38 @@ public:
         double velocity_epsilon_rad_s = 1.0e-3;    // 到达判定速度阈值 [rad/s]。
     };
 
-    // 功能：构造单臂控制器并校验配置。
+    // 功能：构造位置控制器并校验配置。
     // 输入：config - 控制周期、各关节速度/加速度上限与到达阈值。
-    // 输出：未跟踪目标的控制器；任何参数非法（非有限、<=0、上限非正）时抛出
-    //       std::invalid_argument（构造发生在实时启动前，允许异常）。
-    explicit ArmController(const Config& config) : config_(config) {
+    // 输出：未跟踪目标的控制器；参数非法时抛出 std::invalid_argument。
+    explicit JointPositionController(const Config& config) : config_(config) {
         if (!std::isfinite(config_.period_s) || config_.period_s <= 0.0) {
-            throw std::invalid_argument("ArmController: period_s must be positive and finite");
+            throw std::invalid_argument(
+                "JointPositionController: period_s must be positive and finite");
         }
         if (!std::isfinite(config_.resync_error_rad) || config_.resync_error_rad < 0.0 ||
             !std::isfinite(config_.position_epsilon_rad) || config_.position_epsilon_rad < 0.0 ||
             !std::isfinite(config_.velocity_epsilon_rad_s) ||
             config_.velocity_epsilon_rad_s < 0.0) {
-            throw std::invalid_argument("ArmController: thresholds must be finite and non-negative");
+            throw std::invalid_argument(
+                "JointPositionController: thresholds must be finite and non-negative");
         }
-        for (size_t i = 0; i < JointCount; ++i) {
+        for (std::size_t i = 0; i < JointCount; ++i) {
             if (!std::isfinite(config_.max_velocity[i]) || config_.max_velocity[i] <= 0.0 ||
                 !std::isfinite(config_.max_acceleration[i]) ||
                 config_.max_acceleration[i] <= 0.0) {
                 throw std::invalid_argument(
-                    "ArmController: max_velocity/max_acceleration must be positive and finite");
+                    "JointPositionController: max_velocity/max_acceleration must be positive and finite");
             }
             finished_[i].store(false, std::memory_order_relaxed);
         }
     }
 
-    // 功能：更新整臂目标位置（最新值优先，允许运行中随时调用）。
+    // 功能：更新整臂目标位置（最新值优先）。
     // 输入：target - 各关节目标位置 [rad]。
-    // 输出：写入成功返回 true；存在非有限数值时拒绝并返回 false（保持原目标）。
-    // 说明：只允许单一外部线程调用；写入为无锁三缓冲，实时线程下一拍生效。
+    // 输出：写入成功返回 true；存在非有限数值时拒绝并保持原目标。
+    // 说明：只允许单一外部线程调用；无锁三缓冲，实时线程下一拍生效。
     bool setTarget(const std::array<double, JointCount>& target) {
-        for (size_t i = 0; i < JointCount; ++i) {
+        for (std::size_t i = 0; i < JointCount; ++i) {
             if (!std::isfinite(target[i])) {
                 return false;
             }
@@ -78,16 +75,28 @@ public:
         return true;
     }
 
-    // 功能：执行一拍控制：更新参考位置并填写本臂关节位置指令。
-    // 输入：states - 本臂 JointCount 个关节的最新状态（来自 L1，已含时间戳与漏帧计数）；
+    // 功能：用外部参考同步内部位置/速度状态（轨迹执行切换到目标跟踪时保持连续）。
+    // 输入：position - 参考位置 [rad]；velocity - 参考速度 [rad/s]。
+    // 输出：无；同步后各关节视为已初始化。
+    void syncReference(const std::array<double, JointCount>& position,
+                       const std::array<double, JointCount>& velocity) {
+        for (std::size_t i = 0; i < JointCount; ++i) {
+            reference_q_[i] = position[i];
+            reference_v_[i] = velocity[i];
+            initialized_[i] = true;
+        }
+    }
+
+    // 功能：执行一拍位置控制并填写本臂关节位置指令。
+    // 输入：states - 本臂关节状态（来自 L1，含 valid 与 missed_cycles）；
     //       commands - 输出数组，长度至少 JointCount。
-    // 输出：无；commands[i] 写入 mode=Position、position=参考位置，
-    //       valid = 本关节本拍有新鲜反馈且参考已初始化。
-    // 实时性：不得分配堆内存、不得阻塞。
-    void control(const arm_hal::JointState* states, arm_hal::JointCommand* commands) {
+    // 输出：无；command[i] 写入 mode=Position、position=参考位置、
+    //       valid = 本关节本拍有新鲜反馈。
+    // 实时性：不分配堆内存、不加锁、不阻塞。
+    void step(const arm_hal::JointState* states, arm_hal::JointCommand* commands) {
         TargetSnapshot targets;
         targets_.read(targets);  // 无锁读取最新目标；无目标时保持当前位置。
-        for (size_t i = 0; i < JointCount; ++i) {
+        for (std::size_t i = 0; i < JointCount; ++i) {
             const arm_hal::JointState& state = states[i];
             arm_hal::JointCommand& command = commands[i];
             const bool fresh = state.valid && state.missed_cycles == 0;
@@ -105,7 +114,8 @@ public:
                 reference_q_[i] = state.position;
                 reference_v_[i] = 0.0;
                 initialized_[i] = true;
-            } else if (fresh && std::abs(state.position - reference_q_[i]) > config_.resync_error_rad) {
+            } else if (fresh &&
+                       std::abs(state.position - reference_q_[i]) > config_.resync_error_rad) {
                 // 反馈中断或外部拖动后参考已明显偏离实测：重对齐，避免突然加速追赶。
                 reference_q_[i] = state.position;
                 reference_v_[i] = 0.0;
@@ -122,16 +132,16 @@ public:
         }
     }
 
-    // 功能：查询指定关节是否已到达目标并停止（参考速度为零）。
+    // 功能：查询指定关节是否已到达目标并停止。
     // 输入：index - 关节序号。输出：已到达返回 true；越界返回 false。
-    bool jointFinished(size_t index) const {
+    bool jointFinished(std::size_t index) const {
         return index < JointCount && finished_[index].load(std::memory_order_relaxed);
     }
 
     // 功能：查询全部关节是否都已到达目标。
     // 输入：无。输出：全部到达返回 true。
     bool allFinished() const {
-        for (size_t i = 0; i < JointCount; ++i) {
+        for (std::size_t i = 0; i < JointCount; ++i) {
             if (!finished_[i].load(std::memory_order_relaxed)) {
                 return false;
             }
@@ -149,9 +159,9 @@ private:
     // 功能：推进单个关节的参考位置一拍。
     // 输入：index - 关节序号；target - 目标位置 [rad]。
     // 输出：无；更新 reference_q_/reference_v_ 与 finished_ 标志。
-    // 算法：朝目标方向的允许速度不超过 max_velocity，且不超过按 max_acceleration
+    // 算法：允许速度不超过 max_velocity，且不超过按 max_acceleration
     //       从当前速度制动到目标所需的包络 sqrt(2·a·|误差|)；速度每拍变化不超过 a·dt。
-    void stepJoint(size_t index, double target) {
+    void stepJoint(std::size_t index, double target) {
         const double dt = config_.period_s;
         const double q = reference_q_[index];
         const double v = reference_v_[index];

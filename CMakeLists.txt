@@ -153,6 +153,23 @@ else()
     target_compile_options(dual_arm_control_test PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
+# L2 固定关节轨迹执行：五次 Hermite 插值、轨迹播放器与双臂同步执行。
+add_executable(fixed_trajectory_test
+    tests/fixed_trajectory_test.cpp
+    tests/realman_loopback_transport.cpp
+)
+target_include_directories(fixed_trajectory_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests"
+)
+target_compile_features(fixed_trajectory_test PRIVATE cxx_std_17)
+target_link_libraries(fixed_trajectory_test PRIVATE arm_hal)
+if(MSVC)
+    target_compile_options(fixed_trajectory_test PRIVATE /W4 /utf-8)
+else()
+    target_compile_options(fixed_trajectory_test PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
 # 板上只读探针：通过 SocketCAN 初始化单关节并读取状态（不使能、不发运动指令）。
 add_executable(board_probe tools/board_probe.cpp)
 target_include_directories(board_probe PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
