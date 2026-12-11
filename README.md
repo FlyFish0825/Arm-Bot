@@ -53,6 +53,7 @@
 │   ├── board_build.sh            # RK3506 板上无 CMake 的编译脚本（探针/移动测试/服务）
 │   ├── gripper_modbus.hpp / .cpp # TG9801 夹爪 Modbus RTU 主站驱动（Linux）
 │   ├── gripper_modbus_bridge.py  # 右夹爪 HTTP JSON 桥（部署于底盘/升降板）
+│   ├── gripper_force_control.py  # Mini PC 上的 GEN4 触觉采样与夹爪恒力闭环
 │   ├── gripper_zmq_test.py       # 厂商 ZeroMQ 夹爪服务实测脚本（minipc）
 │   ├── upper-web/                # 网页上位机（Node 网关 + three.js 页面，含模拟板演示）
 │   └── capsule-editor/           # 碰撞几何工作台（离线 HTML，见其 README）
@@ -186,6 +187,18 @@ Fault / EmergencyStop --clearSafetyTrip()--> Idle
 | `hal_no_heap_test` | 链接器 `--wrap` 拦截 `malloc/calloc/realloc/operator new`，要求实时循环运行期分配次数为 0（仅 MinGW x64 构建） |
 | `board_probe` | 板上**只读**探针：Linux SocketCAN 初始化单个关节并周期读取状态；不使能、不发运动指令、不修改参数 |
 | `board_build.sh` | RK3506（armv7l，无 CMake）板上直接 `g++` 编译探针、小范围移动测试与 ABCP 服务的脚本 |
+| [`gripper_force_control.py`](tools/gripper_force_control.py) | 读取 GEN4 高速板四槽合力，以夹爪全开为位置和接触力基准 |
+
+在接有高速板的 Mini PC 上运行下列命令，Python 环境需有 PySerial 和串口读取权限。
+
+```bash
+python3 tools/gripper_force_control.py monitor --seconds 5
+python3 tools/gripper_force_control.py hold --side right --slot "$SLOT" --max-close "$MAX_CLOSE" --target 1.0 --speed 5
+```
+
+`SLOT` 是已经按压验证的物理槽号（1–4），`MAX_CLOSE` 是已经核实的机械闭合上限（全开为 0%，全闭为 100%）。`hold` 在全开时用 2 秒 Fz 中位数建立力零点，默认进入容差后保持 5 秒，然后回到全开。`--target` 的单位是 N，`--drive-force` 是驱动力度档位（20–100%）。左爪使用 `--side left --url` 指向可达的、已连接实机的网页网关。
+
+高速板接在 Windows 时，使用 `python tools/gripper_force_control.py --port COM3 monitor --seconds 5`，端口号以本机枚举为准。右爪桥需要经 Mini PC 转发时，在单独的终端运行 `ssh -N -L 17900:192.168.3.182:7900 minipc`，在原控制命令的 `hold` 参数中增加 `--url http://127.0.0.1:17900`。
 
 环回模拟传输（[tests/realman_loopback_transport.hpp](tests/realman_loopback_transport.hpp)）在内存中模拟 CANFD 总线与若干关节模块（寄存器读写、伺服指令与反馈、状态查询、故障注入、应答丢弃），可在无硬件环境验证全部驱动与实时循环行为。
 
