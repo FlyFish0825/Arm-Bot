@@ -15,6 +15,8 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <pthread.h>
+#include <sched.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -26,6 +28,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -33,6 +36,18 @@
 #include <vector>
 
 namespace {
+
+// 功能：把当前线程绑定到指定 CPU 核；负值或系统拒绝时保持不绑定。
+// 输入：cpu - 核编号。输出：无。
+void pinCurrentThreadToCpu(int cpu) {
+    if (cpu < 0) {
+        return;
+    }
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    CPU_SET(cpu, &set);
+    pthread_setaffinity_np(pthread_self(), sizeof(set), &set);
+}
 
 // ---- ABCP 常量（与 upper_protocol.hpp / abcp.mjs 一致） ----
 
@@ -400,6 +415,9 @@ public:
         double max_rate_rad_s = 0.2;               // 目标最大角速度 [rad/s]。
         double position_limit_rad = 3.0;           // 目标位置钳制 [rad]。
         std::string gripper_dev = "/dev/ttyS4";    // 左夹爪串口；空字符串表示禁用夹爪。 
+        int send_stagger_us = 140;                 // 管线轴间错峰发送 [us]；0 表示同拍集中发送。
+        int control_cpu = 1;                       // 实时控制线程绑定的 CPU 核。
+        int io_cpu = 2;                            // 上位机通信与非实时线程绑定的 CPU 核。
     };
 
     explicit AbcpBoardService(Config config) : config_(std::move(config)) {}
@@ -410,6 +428,17 @@ public:
         if (!parseKey()) {
             std::printf("PSK 十六进制非法\n");
             return 1;
+        }
+        // 开机后短时间内不启动实时控制：系统启动负载会拉长控制拍，进而引发补拍。
+        {
+            std::ifstream uptime_file("/proc/uptime");
+            double uptime_s = 0.0;
+            if (uptime_file >> uptime_s && uptime_s < 60.0) {
+                const auto wait_s = static_cast<int>(60.0 - uptime_s);
+                std::printf("系统启动未满 60 s（%.1f s），等待 %d s 后再启动实时控制\n",
+                            uptime_s, wait_s);
+                std::this_thread::sleep_for(std::chrono::seconds(wait_s));
+            }
         }
         if (!startHal()) {
             return 2;
@@ -469,6 +498,7 @@ private:
                 driver_config.reply_timeout_us = 3000;
                 auto transport = std::make_unique<arm_hal::SocketCanFdTransport>(
                     bus == 0 ? "can0" : "can1");
+                transport->setRxCpuAffinity(config_.control_cpu);  // 收帧线程与控制线程同核。
                 drivers_.push_back(std::make_unique<arm_hal::RealManJointDriver>(
                     *transport, driver_config));
                 transports_.push_back(std::move(transport));
@@ -477,12 +507,17 @@ private:
         }
 
         arm_hal::ArmHalConfig hal_config;
-        hal_config.period_s = static_cast<double>(config_.period_ms) / 1000.0;  // 默认 20 ms=50 Hz。
+        hal_config.period_s = static_cast<double>(config_.period_ms) / 1000.0;  // 2 ms = 500 Hz。
         hal_config.thread_priority = 40;       // SCHED_FIFO（PREEMPT_RT 上生效）。
-        hal_config.exchange_timeout_us = 8000; // 批量收包预算 [us]：实测 3 ms 在真实总线上不够。
-        // 批量通道在真实硬件上存在未定位的应答丢失问题（同步路径已验证正常），
-        // 先用逐关节同步问答保证可用性；50 Hz 周期下 14 轴约 14 ms。
+        hal_config.control_cpu = config_.control_cpu;  // 实时控制绑核，避免与上位机通信争抢。
+        hal_config.exchange_timeout_us = 8000; // 仅同步初始化/使能路径使用 [us]。
+        // 异步管线：收帧线程常开、拍起点取走已到反馈、下发不等应答（500 Hz 必需）。
+        // 原批量通道在真实硬件上存在未定位的应答丢失问题，已由管线路径取代。
         hal_config.batch_feedback = false;
+        hal_config.pipeline_feedback = true;
+        // 多轴同拍集中查询会在关节端形成突发（实测 7 轴 500 Hz 时丢应答最高 45%），
+        // 140 us 轴间错峰可把应答率恢复到 99.9% 以上，且仍在 2 ms 拍内。
+        hal_config.send_stagger_us = static_cast<uint32_t>(config_.send_stagger_us);
         hal_config.max_comm_failures = 3;
         hal_config.command_timeout_ns = 150ull * 1000ull * 1000ull;  // 150 ms 未更新即保持。
         hal_config.timeout_policy = arm_hal::CommandTimeoutPolicy::Hold;
@@ -549,7 +584,7 @@ private:
         }
         // 左夹爪 Modbus 线程与 CAN 实时循环相互独立；串口打不开时仅置离线状态。
         if (!config_.gripper_dev.empty()) {
-            gripper_ = std::make_unique<Tg9801Gripper>(config_.gripper_dev);
+            gripper_ = std::make_unique<Tg9801Gripper>(config_.gripper_dev, config_.io_cpu);
             const bool started = gripper_->start();
             std::printf("左夹爪 Modbus：%s（%s）\n", config_.gripper_dev.c_str(),
                         started ? "轮询已启动" : "线程启动失败");
@@ -780,6 +815,7 @@ private:
 
     // 功能：TCP 管理线程：单客户端、拆帧、心跳超时。
     void tcpLoop() {
+        pinCurrentThreadToCpu(config_.io_cpu);
         uint8_t buffer[4096];
         while (!stop_.load()) {
             pollfd descriptor{};
@@ -877,6 +913,7 @@ private:
 
     // 功能：UDP 运动线程：校验位置目标并按限幅写入 HAL。
     void udpLoop() {
+        pinCurrentThreadToCpu(config_.io_cpu);
         uint8_t buffer[1500];
         while (!stop_.load()) {
             pollfd descriptor{};
@@ -942,6 +979,7 @@ private:
 
     // 功能：遥测线程：50 Hz 向已连接上位机发送运动遥测。
     void telemetryLoop() {
+        pinCurrentThreadToCpu(config_.io_cpu);
         const auto period = std::chrono::milliseconds(20);
         auto next = std::chrono::steady_clock::now();
         uint32_t sequence = 0;          // 运动遥测序号（u32 回绕）。
@@ -1080,6 +1118,7 @@ private:
     // 功能：每 2 秒打印一次 HAL 状态摘要（安全状态、实际控制频率、超时次数）。
     // 输入：无。输出：无。
     void monitorLoop() {
+        pinCurrentThreadToCpu(config_.io_cpu);
         uint64_t last_cycles = 0;
         uint64_t last_overruns = 0;
         int last_safety = -1;
@@ -1150,12 +1189,18 @@ int main(int argc, char** argv) {
             ++i;
         } else if (std::strcmp(argv[i], "--period-ms") == 0 && i + 1 < argc) {
             config.period_ms = std::atoi(argv[++i]);
-            if (config.period_ms < 4) {
-                std::printf("--period-ms 必须 >= 4（应答超时 3 ms 须小于周期）\n");
+            if (config.period_ms < 2) {
+                std::printf("--period-ms 必须 >= 2（2 ms = 500 Hz，异步管线不再在拍内等待应答）\n");
                 return 1;
             }
         } else if (std::strcmp(argv[i], "--rate-rad-s") == 0 && i + 1 < argc) {
             config.max_rate_rad_s = std::atof(argv[++i]);
+        } else if (std::strcmp(argv[i], "--stagger-us") == 0 && i + 1 < argc) {
+            config.send_stagger_us = std::atoi(argv[++i]);
+        } else if (std::strcmp(argv[i], "--control-cpu") == 0 && i + 1 < argc) {
+            config.control_cpu = std::atoi(argv[++i]);
+        } else if (std::strcmp(argv[i], "--io-cpu") == 0 && i + 1 < argc) {
+            config.io_cpu = std::atoi(argv[++i]);
         } else if (std::strcmp(argv[i], "--gripper-dev") == 0 && i + 1 < argc) {
             config.gripper_dev = argv[++i];
         } else if (std::strcmp(argv[i], "--no-gripper") == 0) {
@@ -1163,8 +1208,8 @@ int main(int argc, char** argv) {
         } else {
             std::printf(
                 "用法：abcp_service --psk-hex <hex> [--tcp-port 5700] [--motion-port 5701] "
-                "[--telemetry-port 5702] [--period-ms 20] [--rate-rad-s 0.2] "
-                "[--gripper-dev /dev/ttyS4] [--no-gripper]\n");
+                "[--telemetry-port 5702] [--period-ms 20] [--rate-rad-s 0.2] [--stagger-us 140] "
+                "[--control-cpu 1] [--io-cpu 2] [--gripper-dev /dev/ttyS4] [--no-gripper]\n");
             return 1;
         }
     }
