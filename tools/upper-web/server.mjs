@@ -81,7 +81,11 @@ async function execute(client, { action, id, index, direction, position, speed, 
         case 'gripper-left': await client.gripperMove({ position, speed, force }); break;
         case 'gripper-right':
             if (!LIVE) throw new Error('演示模式没有右夹爪');
-            await bridgeMove({ position, speed, force });
+            await bridgeRequest('move', { position, speed, force });
+            break;
+        case 'gripper-right-init':
+            if (!LIVE) throw new Error('演示模式没有右夹爪');
+            await bridgeRequest('init', {});
             break;
         case 'jog-start': client.startJog(id, index, direction); break;
         case 'jog-renew': client.renewJog(id); break;
@@ -109,11 +113,11 @@ async function pollBridge() {
     }
 }
 
-// 经右爪桥下发 set_targets；失败抛出网关错误。
-async function bridgeMove({ position, speed, force }) {
-    const response = await fetch(`${GRIPPER_URL}/move`, {
+// 向右爪桥 path 提交初始化或开度请求，body 为 JSON 参数；接收失败时抛出桥返回的原因。
+async function bridgeRequest(path, body) {
+    const response = await fetch(`${GRIPPER_URL}/${path}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ position, speed, force }),
+        body: JSON.stringify(body),
         signal: AbortSignal.timeout(2500),
     });
     const result = await response.json().catch(() => ({}));

@@ -20,7 +20,7 @@ let message = null; // 当前管理操作的结果提示。
 let streamOnline = false;
 let hadPose = false; // 反馈丢失后用来区分最后反馈位姿和初始预览。
 
-// 夹爪面板工厂：左夹爪走板端 ABCP，右夹爪走 3.182 的 ZMQ 桥；各自维护发送状态。
+// 构建 prefix 对应的夹爪面板，action 为请求动作，返回节点与提交状态。
 function createGripperPanel(prefix, action) {
     const panel = {
         action,
@@ -48,7 +48,7 @@ function createGripperPanel(prefix, action) {
                 speed: Math.round(Number(panel.speed.value)),
                 force: Math.round(Number(panel.force.value)),
             });
-            panel.message = { text: `已发送：目标开度 ${position}%`, error: false };
+            if (action === 'gripper-left') panel.message = { text: `已发送：目标开度 ${position}%`, error: false };
         } catch (error) {
             panel.message = { text: error.message, error: true };
         } finally {
@@ -77,26 +77,32 @@ const gripRight = createGripperPanel('gripper-right', 'gripper-right');
 function renderGripperPanel(panel, source, controllable, offlineHint, blockedHint) {
     const data = source?.fresh ? source : null;
     const online = Boolean(data?.present);
+    const openOnly = Boolean(source?.openOnly);
+    const pendingCommand = panel.pending || Boolean(data?.commandPending);
     show(panel.link, !source ? '—' : online ? '在线' : '离线');
     show(panel.position, data ? `${data.position.toFixed(1)}%` : '—');
     show(panel.target, data ? `${data.target.toFixed(1)}%` : '—');
     show(panel.forceValue, data ? `${data.force.toFixed(0)}%` : '—');
-    show(panel.motion, data
-        ? (data.error ? `错误 ${data.error}` : data.moving ? '运动中' : '到位')
+    show(panel.motion, online
+        ? (data.commandError ? '指令失败' : pendingCommand ? '等待确认'
+            : data.error ? `错误 ${data.error}` : data.moving ? '运动中' : '到位')
         : '—');
-    const canSend = Boolean(controllable && online && !panel.pending);
-    panel.sendButton.disabled = !canSend;
+    const canSend = Boolean(controllable && online && !pendingCommand);
+    panel.sendButton.disabled = !canSend || openOnly;
     panel.openButton.disabled = !canSend;
-    panel.closeButton.disabled = !canSend;
+    panel.closeButton.disabled = !canSend || openOnly;
+    panel.range.disabled = openOnly;
+    panel.force.disabled = openOnly;
     const fallback = !source ? '等待夹爪遥测' :
         !data ? '夹爪遥测已过期' :
         !online ? offlineHint :
         !controllable ? blockedHint :
-        panel.pending ? '正在等待执行结果…' :
+        pendingCommand ? '正在等待执行结果…' :
+        openOnly ? '仅允许全开 · 待确认传感器安全开度' :
         '可控制 · 0% 全闭 / 100% 全开';
-    show(panel.notice, panel.message?.text ?? fallback);
+    show(panel.notice, data?.commandError || panel.message?.text || fallback);
     panel.notice.dataset.error = String(Boolean(panel.message?.error ||
-        (data && data.error) || (data && !data.present)));
+        data?.commandError || (data && data.error) || (data && !data.present)));
 }
 
 // 更新 textContent，内容相同则保留现有节点，避免状态流频繁重绘和重复播报。
