@@ -200,15 +200,14 @@ void RealtimeLoop::run() {
             continue;
         }
 
-        // 下一拍按绝对时间栅格推进：迟到后不改变长期节拍，平均频率保持稳定。
+        // 下一拍按绝对时间栅格推进；一旦超时则从本拍结束时刻重新对齐。
         next_deadline += current_period;
         if (end > next_deadline) {
             // 本拍结束时刻已经晚于下一拍计划起点：记一次超时。
             overrun_count_.fetch_add(1, std::memory_order_relaxed);
-            // 落后超过一个周期时重新对齐，避免连续补拍造成指令堆积。
-            if (end >= next_deadline + current_period) {
-                next_deadline = end + current_period;
-            }
+            // 任何超时都不补拍：丢弃已经错过的时隙，从当前时刻重新建立节拍，
+            // 避免连续补拍把 CPU 拖满（追拍风暴会饿死 SSH 等系统线程）。
+            next_deadline = end + current_period;
         }
     }
 
@@ -235,6 +234,13 @@ void RealtimeLoop::applyThreadPriority() {
         sched_param param{};
         param.sched_priority = config_.thread_priority;  // SCHED_FIFO 优先级，取值 1~99。
         pthread_setschedparam(pthread_self(), SCHED_FIFO, &param);
+    }
+    // 绑核：实时控制线程独占一个核，避免与上位机通信线程争抢。
+    if (config_.cpu_affinity >= 0) {
+        cpu_set_t set;
+        CPU_ZERO(&set);
+        CPU_SET(config_.cpu_affinity, &set);
+        pthread_setaffinity_np(pthread_self(), sizeof(set), &set);
     }
 #else
     // 其他平台暂不提权，仅按普通线程运行。

@@ -49,9 +49,29 @@ public:
     // 输出：成功取到一帧时返回 true 并写入 frame；超时或链路错误返回 false。
     virtual bool receive(CanFdFrame& frame, uint32_t timeout_us) = 0;
 
+    // 功能：接收一帧报文并返回接收时刻（单调时钟 [ns]）。
+    // 输入：timeout_us - 等待超时 [us]。
+    // 输出：成功时写入 frame 与 rx_ns；超时或链路错误返回 false。
+    // 默认实现：调用 receive() 并以返回时刻作为接收时间戳。
+    virtual bool receiveTimed(CanFdFrame& frame, uint64_t& rx_ns, uint32_t timeout_us);
+
+    // 功能：启动内部异步接收线程：持续收帧并带时间戳缓存，供上层按拍取用。
+    // 输入：无。输出：成功返回 true；默认实现不支持异步接收，返回 false。
+    // 说明：启动后 receive()/receiveTimed() 改为从缓存取帧，不再直接读套接字。
+    virtual bool startAsyncReceiver() { return false; }
+
+    // 功能：停止内部异步接收线程；未启动时调用安全。
+    // 输入：无。输出：无。
+    virtual void stopAsyncReceiver() {}
+
     // 功能：丢弃接收缓冲区中已经到达的旧帧，避免周期控制读到上一拍的陈旧反馈。
     // 输入：无。输出：无。默认实现用零超时反复读取，最多丢弃 256 帧以防实现异常时死循环。
     virtual void flushReceive();
+
+    // 功能：查询传输层累计丢帧数（异步接收缓存满或链路错误丢弃的帧）。
+    // 输入：无。输出：丢帧计数；不支持统计的实现返回 0。
+    // 说明：实现应只读原子计数，不得为统计阻塞实时线程。
+    virtual uint64_t droppedFrames() const { return 0; }
 };
 
 }  // namespace arm_hal

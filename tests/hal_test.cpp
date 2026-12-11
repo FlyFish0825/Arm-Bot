@@ -695,6 +695,7 @@ bool checkRealtimeFixes() {
         config.limits[0].max_acceleration = 10.0;  // [rad/s²]
         ArmHal hal(config, drivers, 1);
         hal.initializeAll();
+        hal.setModeAll(ControlMode::Velocity);  // 模式必须在循环停止时预设。
         hal.enableAll();
 
         // 速度原始值（0.002 RPM/LSB）换算回 [rad/s]。
@@ -947,6 +948,7 @@ bool checkBrakingDelay() {
         config.limits[0].control_delay_s = 0.05;  // 计算 + 通信 + 驱动响应 50 ms。
         ArmHal hal(config, drivers, 1);
         hal.initializeAll();
+        hal.setModeAll(ControlMode::Velocity);  // 模式必须在循环停止时预设。
         hal.enableAll();
 
         transport.setPositionRaw(1, 22918);  // 0.04 rad，距上限 0.01 rad。
@@ -976,6 +978,7 @@ bool checkBrakingDelay() {
         margin_config.limits[0].braking_margin = 0.02;  // 余量 0.02 > 可用行程 0.01。
         ArmHal margin_hal(margin_config, margin_drivers, 1);
         margin_hal.initializeAll();
+        margin_hal.setModeAll(ControlMode::Velocity);  // 模式必须在循环停止时预设。
         margin_hal.enableAll();
 
         margin_transport.setPositionRaw(1, 22918);  // 同样 0.04 rad。
@@ -1124,6 +1127,276 @@ bool checkDiagnosticsConcurrency() {
     return true;
 }
 
+// 功能：核对 L1 对外接口补充：模式能力查询、循环停止时的显式模式切换、
+//       安全事件原因记录与统一快照。
+// 输入：无。输出：全部检查通过返回 true。
+bool checkL1Interfaces() {
+    std::printf("L1 接口补充（模式管理、安全诊断、统一快照）\n");
+
+    // 1. 模式能力查询与循环停止时的显式切换。
+    {
+        RealManLoopbackTransport transport({1});
+        RealManJointDriver driver(transport, makeConfig(1));
+        IJointDriver* drivers[1] = {&driver};
+        ArmHalConfig config;
+        ArmHal hal(config, drivers, 1);
+        report("初始化成功", hal.initializeAll() == DriverStatus::Ok);
+        report("位置/速度/力矩模式均受支持",
+               hal.supportsModeAll(ControlMode::Position) &&
+                   hal.supportsModeAll(ControlMode::Velocity) &&
+                   hal.supportsModeAll(ControlMode::Torque));
+        report("显式切换到速度模式成功",
+               hal.setModeAll(ControlMode::Velocity) == DriverStatus::Ok);
+        report("速度模式寄存器已写入",
+               transport.registerValue(1, arm_hal::realman_reg::kTagWorkMode) == 2);
+        report("切回位置模式成功",
+               hal.setModeAll(ControlMode::Position) == DriverStatus::Ok &&
+                   transport.registerValue(1, arm_hal::realman_reg::kTagWorkMode) == 3);
+    }
+
+    // 2. 未配置力矩常数时不支持力矩模式，切换请求被拒绝且不改动寄存器。
+    {
+        RealManLoopbackTransport transport({1});
+        RealManJointConfig config = makeConfig(1);
+        config.torque_constant = 0.0;
+        RealManJointDriver driver(transport, config);
+        IJointDriver* drivers[1] = {&driver};
+        ArmHalConfig hal_config;
+        ArmHal hal(hal_config, drivers, 1);
+        hal.initializeAll();
+        report("无力矩常数时不支持力矩模式", !hal.supportsModeAll(ControlMode::Torque));
+        report("切换到不支持的模式被拒绝",
+               hal.setModeAll(ControlMode::Torque) == DriverStatus::Unsupported);
+        report("模式寄存器保持位置模式",
+               transport.registerValue(1, arm_hal::realman_reg::kTagWorkMode) == 3);
+    }
+
+    // 3. 实时循环运行中拒绝显式模式切换（同步应答会阻塞控制拍）。
+    {
+        RealManLoopbackTransport transport({1});
+        RealManJointDriver driver(transport, makeConfig(1));
+        IJointDriver* drivers[1] = {&driver};
+        ArmHalConfig config;
+        config.period_s = 0.001;
+        ArmHal hal(config, drivers, 1);
+        hal.initializeAll();
+        hal.enableAll();
+        hal.start(&positionCallback, nullptr);
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        report("运行中显式模式切换被拒绝",
+               hal.setModeAll(ControlMode::Torque) == DriverStatus::Rejected);
+        hal.stop();
+    }
+
+    // 4. 安全事件原因记录：驱动器故障与解除后的清零。
+    {
+        RealManLoopbackTransport transport({1, 2});
+        RealManJointDriver driver_a(transport, makeConfig(1));
+        RealManJointDriver driver_b(transport, makeConfig(2));
+        IJointDriver* drivers[2] = {&driver_a, &driver_b};
+        ArmHalConfig config;
+        config.period_s = 0.001;
+        ArmHal hal(config, drivers, 2);
+        hal.initializeAll();
+        hal.enableAll();
+        hal.start(&positionCallback, nullptr);
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        transport.setFaultCode(2, arm_hal::realman_fault::kOverTemperature);
+        const bool fault_tripped = waitUntil([&hal] { return hal.safetyTripped(); }, 1000);
+        hal.stop();
+        const arm_hal::TripInfo info = hal.tripInfo();
+        std::printf("    事件原因 %s，触发关节 %llu，时刻 %llu ns\n", arm_hal::toString(info.reason),
+                    static_cast<unsigned long long>(info.joint),
+                    static_cast<unsigned long long>(info.timestamp_ns));
+        report("驱动器故障记录为 DriveFault",
+               fault_tripped && info.reason == arm_hal::TripReason::DriveFault);
+        report("事件记录触发关节下标", info.joint == 1);
+        report("事件记录发生时刻", info.timestamp_ns > 0);
+        hal.clearSafetyTrip();
+        report("解除后事件信息清零", hal.tripInfo().reason == arm_hal::TripReason::None);
+        transport.setFaultCode(2, 0);
+    }
+
+    // 5. 统一快照：状态、通信统计、安全状态与发布时刻一次取回。
+    {
+        RealManLoopbackTransport transport({1});
+        RealManJointDriver driver(transport, makeConfig(1));
+        IJointDriver* drivers[1] = {&driver};
+        ArmHalConfig config;
+        ArmHal hal(config, drivers, 1);
+        hal.initializeAll();
+        hal.enableAll();
+        JointState states[1] = {};
+        hal.readAll(states);
+        arm_hal::HalSnapshot snapshot;
+        report("统一快照读取成功", hal.copySnapshot(snapshot));
+        report("快照含安全状态", snapshot.safety == hal.safetyState());
+        report("快照带发布时刻", snapshot.timestamp_ns > 0);
+        report("快照状态有效", snapshot.states[0].valid);
+        report("丢帧统计可读取", hal.rxDroppedFrames() == 0);
+    }
+
+    return true;
+}
+
+// 功能：核对帧级非阻塞接口：指令帧序号/有效期、反馈帧漏帧统计、诊断聚合与请求队列。
+// 输入：无。输出：全部检查通过返回 true。
+bool checkFrameAndRequestInterfaces() {
+    std::printf("帧级接口与硬件请求队列\n");
+
+    // 1. 指令帧：运行前拒绝、序号校验、过期拒绝与下发计数。
+    {
+        RealManLoopbackTransport transport({1});
+        RealManJointDriver driver(transport, makeConfig(1));
+        IJointDriver* drivers[1] = {&driver};
+        ArmHalConfig config;
+        config.period_s = 0.002;
+        ArmHal hal(config, drivers, 1);
+        hal.initializeAll();
+        hal.enableAll();
+        hal.useExternalCommands(true);
+
+        arm_hal::CommandFrame frame;
+        frame.sequence = 1;
+        frame.joints[0].mode = ControlMode::Position;
+        frame.joints[0].position = 0.05;
+        frame.joints[0].valid = true;
+
+        report("未运行时提交指令帧被拒绝",
+               hal.submitCommandFrame(frame) == arm_hal::SubmitResult::NotRunning);
+        hal.start(nullptr, nullptr);
+        report("序号为 0 的指令帧被拒绝",
+               hal.submitCommandFrame(arm_hal::CommandFrame{}) ==
+                   arm_hal::SubmitResult::Invalid);
+        report("正常指令帧被受理",
+               hal.submitCommandFrame(frame) == arm_hal::SubmitResult::Accepted);
+        report("重复序号被拒绝",
+               hal.submitCommandFrame(frame) == arm_hal::SubmitResult::Invalid);
+
+        arm_hal::CommandFrame expired = frame;
+        expired.sequence = 2;
+        expired.deadline_ns = 1;  // 早已过期。
+        report("已过期的指令帧被拒绝",
+               hal.submitCommandFrame(expired) == arm_hal::SubmitResult::Invalid);
+
+        const bool consumed = waitUntil(
+            [&hal] { return hal.ioDiagnostics().last_tx_sequence == 1; }, 1000);
+
+        // 模式不符的帧：被受理但降级为只读查询，实时线程不同步切换模式。
+        arm_hal::CommandFrame mismatch = frame;
+        mismatch.sequence = 3;
+        mismatch.joints[0].mode = ControlMode::Velocity;
+        mismatch.joints[0].velocity = 0.5;
+        report("模式不符的指令帧被受理",
+               hal.submitCommandFrame(mismatch) == arm_hal::SubmitResult::Accepted);
+        const bool mismatch_seen = waitUntil(
+            [&hal] { return hal.ioDiagnostics().mode_mismatch_commands > 0; }, 1000);
+        report("模式不符已计入诊断", mismatch_seen);
+        report("驱动器模式保持位置模式",
+               transport.registerValue(1, arm_hal::realman_reg::kTagWorkMode) == 3);
+        hal.stop();
+
+        const arm_hal::IoDiagnostics diag = hal.ioDiagnostics();
+        std::printf("    tx=%llu rx=%llu expired=%llu last_tx=%llu\n",
+                    static_cast<unsigned long long>(diag.tx_frames),
+                    static_cast<unsigned long long>(diag.rx_frames),
+                    static_cast<unsigned long long>(diag.expired_commands),
+                    static_cast<unsigned long long>(diag.last_tx_sequence));
+        report("指令帧序号已进入下发流程", consumed);
+        report("过期指令已计数", diag.expired_commands >= 1);
+        report("发送帧计数已累计", diag.tx_frames > 0);
+        report("接收帧计数已累计", diag.rx_frames > 0);
+        report("无协议确认时 last_ack_sequence 为 0", diag.last_ack_sequence == 0);
+    }
+
+    // 2. 反馈帧：快照序号、漏帧统计与诊断聚合。
+    {
+        RealManLoopbackTransport transport({1});
+        RealManJointDriver driver(transport, makeConfig(1));
+        IJointDriver* drivers[1] = {&driver};
+        ArmHalConfig config;
+        config.period_s = 0.001;
+        config.max_comm_failures = 1000;  // 丢应答只统计，不触发安全事件。
+        ArmHal hal(config, drivers, 1);
+        hal.initializeAll();
+        hal.enableAll();
+
+        hal.start(&positionCallback, nullptr);
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        transport.setDropResponses(true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        hal.stop();
+        transport.setDropResponses(false);
+
+        arm_hal::FeedbackFrame feedback;
+        report("反馈帧读取成功", hal.readFeedbackFrame(feedback));
+        report("反馈帧序号递增", feedback.snapshot_sequence > 0);
+        bool any_missed = false;
+        for (size_t i = 0; i < 1; ++i) {
+            any_missed = any_missed || feedback.joints[i].missed_cycles > 0;
+        }
+        report("反馈帧包含连续漏帧统计", any_missed);
+        report("诊断聚合包含最大连续漏帧",
+               hal.ioDiagnostics().consecutive_misses > 0);
+        report("诊断聚合包含接收超时", hal.ioDiagnostics().rx_timeouts > 0);
+    }
+
+    // 3. 请求门控：运行中只接受非阻塞去使能；阻塞型管理操作只在停循环时执行。
+    {
+        RealManLoopbackTransport transport({1});
+        RealManJointDriver driver(transport, makeConfig(1));
+        IJointDriver* drivers[1] = {&driver};
+        ArmHalConfig config;
+        config.period_s = 0.002;
+        ArmHal hal(config, drivers, 1);
+        hal.initializeAll();
+        hal.start(nullptr, nullptr);
+
+        const arm_hal::HardwareRequest set_mode{
+            arm_hal::HardwareRequestKind::SetMode, ControlMode::Velocity};
+        report("运行中模式请求被拒绝",
+               hal.trySubmitRequest(set_mode) == arm_hal::SubmitResult::Invalid);
+        const arm_hal::HardwareRequest enable{arm_hal::HardwareRequestKind::Enable,
+                                              ControlMode::Position};
+        report("运行中使能请求被拒绝",
+               hal.trySubmitRequest(enable) == arm_hal::SubmitResult::Invalid);
+        const arm_hal::HardwareRequest reset{arm_hal::HardwareRequestKind::ResetFault,
+                                             ControlMode::Position};
+        report("运行中清障请求被拒绝",
+               hal.trySubmitRequest(reset) == arm_hal::SubmitResult::Invalid);
+
+        const arm_hal::HardwareRequest disable{arm_hal::HardwareRequestKind::Disable,
+                                               ControlMode::Position};
+        report("运行中去使能请求被受理",
+               hal.trySubmitRequest(disable) == arm_hal::SubmitResult::Accepted);
+        const bool disabled = waitUntil(
+            [&] {
+                return hal.lastRequestStatus() == DriverStatus::Ok &&
+                       hal.lastRequestKind() == arm_hal::HardwareRequestKind::Disable &&
+                       transport.registerValue(1, arm_hal::realman_reg::kSysEnableDriver) == 0;
+            },
+            1000);
+        hal.stop();
+        report("实时线程已执行去使能请求", disabled);
+
+        // 停循环后：阻塞型管理操作允许同步执行。
+        report("停循环后模式请求被受理",
+               hal.trySubmitRequest(set_mode) == arm_hal::SubmitResult::Accepted);
+        report("模式寄存器已切换到速度模式",
+               transport.registerValue(1, arm_hal::realman_reg::kTagWorkMode) == 2);
+        report("停循环后使能请求被受理",
+               hal.trySubmitRequest(enable) == arm_hal::SubmitResult::Accepted &&
+                   hal.safetyState() == arm_hal::SafetyState::Ready);
+        const arm_hal::HardwareRequest disable_again{arm_hal::HardwareRequestKind::Disable,
+                                                    ControlMode::Position};
+        report("停循环后去使能请求被受理",
+               hal.trySubmitRequest(disable_again) == arm_hal::SubmitResult::Accepted &&
+                   hal.safetyState() == arm_hal::SafetyState::Idle);
+    }
+
+    return true;
+}
+
 }  // namespace
 
 // 功能：HAL 验证测试入口。
@@ -1139,6 +1412,8 @@ int main() {
     checkRuntimePeriodAndFeedback();
     checkBrakingDelay();
     checkDiagnosticsConcurrency();
+    checkL1Interfaces();
+    checkFrameAndRequestInterfaces();
     std::printf("%s\n", g_all_ok ? "HAL 测试全部通过" : "HAL 测试存在失败项");
     return g_all_ok ? 0 : 1;
 }

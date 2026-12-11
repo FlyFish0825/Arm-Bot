@@ -286,6 +286,7 @@ void checkSingleJointVelocityTracking() {
     config.limits[0].max_acceleration = 100.0;  // 0.1 rad/s 每拍，5 拍内达到目标速度。
     ArmHal hal(config, drivers, 1);
     hal.initializeAll();
+    hal.setModeAll(ControlMode::Velocity);  // 模式必须在循环停止时预设。
     hal.enableAll();
 
     hal.start(&constantVelocityCallback, nullptr);
@@ -317,6 +318,7 @@ void checkStraightLineMotion(const RobotModelFor<kDof>& model,
     const ArmVec q_start = scanConfig(model, false, sigma);
     setJointPositions(transport, q_start);
     fixture.hal->initializeAll();
+    fixture.hal->setModeAll(ControlMode::Velocity);  // 模式必须在循环停止时预设。
     fixture.hal->enableAll();
 
     IkContext context;
@@ -361,6 +363,7 @@ void checkNearSingularMotion(const RobotModelFor<kDof>& model,
     const ArmVec q_singular = scanConfig(model, true, sigma);
     setJointPositions(transport, q_singular);
     fixture.hal->initializeAll();
+    fixture.hal->setModeAll(ControlMode::Velocity);  // 模式必须在循环停止时预设。
     fixture.hal->enableAll();
 
     // 3.1 阻尼有效性：同一构型与期望旋量下，比较默认阻尼与极小阻尼的关节速度幅值。
@@ -425,6 +428,7 @@ void checkNearLimitMotion(const RobotModelFor<kDof>& model,
     q_start[joint] = data.upper_rad[joint] - 0.01;
     setJointPositions(transport, q_start);
     fixture.hal->initializeAll();
+    fixture.hal->setModeAll(ControlMode::Velocity);  // 模式必须在循环停止时预设。
     fixture.hal->enableAll();
 
     // 期望旋量取该关节对应的雅可比列，使 IK 输出近似只驱动该关节朝上限运动。
@@ -466,6 +470,7 @@ void checkLongRun(const RobotModelFor<kDof>& model, const arm_ctrl::RobotModelDa
     const ArmVec q_start = scanConfig(model, false, sigma);
     setJointPositions(transport, q_start);
     fixture.hal->initializeAll();
+    fixture.hal->setModeAll(ControlMode::Velocity);  // 模式必须在循环停止时预设。
     fixture.hal->enableAll();
 
     IkContext context;

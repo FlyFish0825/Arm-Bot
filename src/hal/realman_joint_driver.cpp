@@ -333,14 +333,13 @@ DriverStatus RealManJointDriver::enable() {
     return DriverStatus::Rejected;
 }
 
-// 功能：关闭电机输出；协议要求去使能后等待 5 ms 才能下发下一条指令。
-// 输入：无。输出：Ok 表示驱动器已确认去使能。
+// 功能：关闭电机输出；只发不等，随后保持 5 ms 协议 guard。
+// 输入：无。输出：Ok 表示去使能帧已写入总线；TransportError 表示发送失败。
 DriverStatus RealManJointDriver::disable() {
     if (!initialized_) {
         return DriverStatus::NotInitialized;
     }
-    const uint16_t disable_flag = 0;
-    const DriverStatus status = writeRegisters(realman_reg::kSysEnableDriver, &disable_flag, 1);
+    const DriverStatus status = sendWriteNoReply(realman_reg::kSysEnableDriver, 0);
     enabled_ = false;
     guard_until_ns_ = steadyNowNs() + kDisableGuardNs;
     return status;
@@ -444,14 +443,13 @@ DriverStatus RealManJointDriver::resetFault() {
     return writeRegisters(realman_reg::kSysClearError, &clear_flag, 1);
 }
 
-// 功能：紧急停止：立即去使能并锁定运动指令，直到重新 enable()。
-// 输入：无。输出：Ok 表示停止指令已送达；即使送达失败也保持锁定标志，避免继续运动。
+// 功能：紧急停止：只发不等，立即去使能并锁定运动指令，直到重新 enable()。
+// 输入：无。输出：Ok 表示停止帧已写入总线；即使发送失败也保持锁定。
 DriverStatus RealManJointDriver::emergencyStop() {
     if (!initialized_) {
         return DriverStatus::NotInitialized;
     }
-    const uint16_t disable_flag = 0;
-    const DriverStatus status = writeRegisters(realman_reg::kSysEnableDriver, &disable_flag, 1);
+    const DriverStatus status = sendWriteNoReply(realman_reg::kSysEnableDriver, 0);
     estopped_ = true;
     enabled_ = false;
     guard_until_ns_ = steadyNowNs() + kDisableGuardNs;
@@ -527,12 +525,16 @@ DriverStatus RealManJointDriver::sendCommand(const JointCommand& command, bool* 
         motion_allowed = false;  // 不支持力矩指令时降级为状态查询。
     }
 
-    // 伺服帧类型必须与工作模式寄存器一致：模式不符时先写 0x30。
+    // 实时路径不同步切换模式：模式必须在循环停止时通过 setMode() 预设；
+    // 指令模式与驱动器当前模式不符时降级为状态查询，由上层通过诊断发现。
     if (motion_allowed && mode_ != command.mode) {
-        const DriverStatus status = setMode(command.mode);
-        if (status != DriverStatus::Ok) {
-            return status;
-        }
+        motion_allowed = false;
+    }
+
+    // 协议 guard 期（去使能/急停后 5 ms）内不发任何帧：直接跳过，绝不阻塞等待。
+    // 该情形只出现在未使能状态，上层只读查询的漏帧计数不会触发安全事件。
+    if (steadyNowNs() < guard_until_ns_) {
+        return DriverStatus::Ok;
     }
 
     CanFdFrame request;
@@ -567,7 +569,6 @@ DriverStatus RealManJointDriver::sendCommand(const JointCommand& command, bool* 
     if (sent_motion != nullptr) {
         *sent_motion = motion_allowed;  // 告知上层本拍应等待伺服反馈还是状态反馈。
     }
-    waitGuardTime();
     return transport_.send(request, config_.reply_timeout_us) ? DriverStatus::Ok
                                                               : DriverStatus::TransportError;
 }
@@ -646,13 +647,16 @@ DriverStatus RealManJointDriver::queryDiagnostics(JointState& state) {
 }
 
 // 功能：异步发起一次诊断查询：只发送状态查询帧，不等待应答。
-// 输入：无。输出：Ok 表示查询帧已写入总线；TransportError 表示发送失败。
-// 说明：应答由实时线程的接收循环按 FeedbackKind::State 吸收，不阻塞控制周期。
+// 输入：无。输出：Ok 表示查询帧已写入总线（guard 期内跳过时也返回 Ok）。
+// 说明：应答由实时线程的接收循环按 FeedbackKind::State 吸收；guard 期内直接跳过，
+//       绝不为了等 guard 结束而阻塞控制拍。
 DriverStatus RealManJointDriver::sendDiagnosticsQuery() {
     if (!initialized_) {
         return DriverStatus::NotInitialized;
     }
-    waitGuardTime();
+    if (steadyNowNs() < guard_until_ns_) {
+        return DriverStatus::Ok;
+    }
     CanFdFrame request;
     request.id = config_.joint_id + realman_frame::kStateQueryOffset;
     request.dlc = 0;
@@ -705,6 +709,21 @@ DriverStatus RealManJointDriver::setMode(ControlMode mode) {
         mode_ = mode;
     }
     return status;
+}
+
+// 功能：查询驱动器支持的控制模式（本地判断，不产生通信）。
+// 输入：mode - 待查询模式。
+// 输出：Idle/位置/速度恒支持；力矩模式要求配置了正力矩常数。
+bool RealManJointDriver::supportsMode(ControlMode mode) const {
+    switch (mode) {
+        case ControlMode::Idle:
+        case ControlMode::Position:
+        case ControlMode::Velocity:
+            return true;
+        case ControlMode::Torque:
+            return config_.torque_constant > 0.0;
+    }
+    return false;
 }
 
 // 功能：把当前位置设为关节零点（0x0E=1）。
@@ -846,6 +865,15 @@ DriverStatus RealManJointDriver::transact(const CanFdFrame& request, uint32_t ex
             return transport_.isOpen() ? DriverStatus::Timeout : DriverStatus::TransportError;
         }
         if (reply.id == expected_id) {
+            // 寄存器读写应答共用 ID+0x100：校验命令字与索引，跳过之前
+            // fire-and-forget 去使能/急停写入尚未被读取的旧应答帧。
+            if (expected_id == config_.joint_id + realman_frame::kReplyOffset) {
+                const uint8_t length = kCanFdDlcToBytes[reply.dlc & 0x0F];
+                if (length < 2 || reply.data[0] != request.data[0] ||
+                    reply.data[1] != request.data[1]) {
+                    continue;  // 旧应答或异常帧：丢弃后继续等待。
+                }
+            }
             return DriverStatus::Ok;
         }
         // 总线上其他模块的报文：直接丢弃后继续等待本模块的应答。
@@ -917,8 +945,23 @@ DriverStatus RealManJointDriver::servoRoundTrip(uint32_t offset, int32_t target,
     return DriverStatus::Ok;
 }
 
+// 功能：发送一帧写寄存器请求但不等待应答（实时安全路径专用）。
+// 输入：index - 寄存器索引；value - 16 位写入值。
+// 输出：Ok 表示帧已写入总线；TransportError 表示发送失败。
+DriverStatus RealManJointDriver::sendWriteNoReply(uint8_t index, uint16_t value) {
+    CanFdFrame request;
+    request.id = config_.joint_id;
+    request.dlc = dlcForBytes(4);  // [CMD_WRITE, index, valueL, valueH]
+    request.data[0] = realman_frame::kCmdWrite;
+    request.data[1] = index;
+    writeUint16Le(&request.data[2], value);
+    return transport_.send(request, config_.reply_timeout_us) ? DriverStatus::Ok
+                                                              : DriverStatus::TransportError;
+}
+
 // 功能：等待协议要求的最小指令间隔（去使能后 5 ms、存 Flash 后 50 ms）。
 // 输入：无。输出：无；仅在间隔不足时阻塞补足剩余时间。
+// 说明：仅供非实时路径（transact/使能/模式切换）使用，实时发送路径不得调用。
 void RealManJointDriver::waitGuardTime() {
     const uint64_t now = steadyNowNs();
     if (guard_until_ns_ > now) {

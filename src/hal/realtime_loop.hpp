@@ -18,6 +18,7 @@ public:
         int thread_priority = 0;         // 实时线程优先级；<= 0 表示不调整（Windows 下 > 0 即提到 TIME_CRITICAL）。
         bool elevate_process_priority = false;  // Windows 下是否把进程优先级类提升到 HIGH。
         uint64_t spin_margin_ns = 50000; // 距离周期起点不足该余量时改为自旋等待 [ns]，用于压缩睡眠唤醒抖动。
+        int cpu_affinity = -1;           // Linux：绑定的 CPU 核编号；-1 表示不绑定。
     };
 
     // 运行统计快照：由非实时线程读取，用于实时性评估与在线监测。

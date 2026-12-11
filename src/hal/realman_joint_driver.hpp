@@ -105,6 +105,8 @@ public:
     DriverStatus setPosition(double position_rad) override;                // 写目标位置寄存器（位置模式）。
     DriverStatus setVelocity(double velocity_rad_s) override;              // 写目标速度寄存器（速度模式）。
     DriverStatus setTorque(double torque_nm) override;                     // 写目标电流寄存器（电流模式）。
+    DriverStatus setMode(ControlMode mode) override;                       // 显式切换工作模式（同步写 0x30）。
+    bool supportsMode(ControlMode mode) const override;                    // 模式能力查询（本地判断）。
     DriverStatus readFault(uint16_t& fault_code) override;                 // 读错误代码寄存器。
     DriverStatus resetFault() override;                                    // 写清除错误标志。
     DriverStatus emergencyStop() override;                                 // 立即去使能并锁定运动指令。
@@ -120,9 +122,6 @@ public:
     void setReplyTimeoutUs(uint32_t timeout_us) override;                  // 设置应答超时。
 
     // ---- 睿尔曼扩展接口 ----
-    // 功能：切换驱动器工作模式；Idle 不会把驱动器切到危险的开环模式，只表示不下发运动指令。
-    // 输入：mode - 目标模式。输出：Ok 表示驱动器已确认切换。
-    DriverStatus setMode(ControlMode mode);
 
     // 功能：把当前位置设为关节零点（数据写入 Flash，下次上电生效）。
     // 输入：无。输出：Ok 表示驱动器已接受请求。
@@ -177,6 +176,12 @@ private:
     // 输入：offset - 伺服指令帧 ID 偏移（0x200/0x300/0x400）；target - 目标原始值。
     // 输出：feedback - 本拍反馈状态；返回值 - Ok / Timeout / TransportError / ProtocolError。
     DriverStatus servoRoundTrip(uint32_t offset, int32_t target, JointState& feedback);
+
+    // 功能：发送一帧写寄存器请求但不等待应答（实时安全路径专用）。
+    // 输入：index - 寄存器索引；value - 16 位写入值。
+    // 输出：Ok 表示帧已写入总线；TransportError 表示发送失败。
+    // 说明：去使能/急停使用本接口，保证实时拍内不等待驱动器应答。
+    DriverStatus sendWriteNoReply(uint8_t index, uint16_t value);
 
     // 功能：等待协议要求的最小指令间隔（去使能后 5 ms、存 Flash 后 50 ms）。
     // 输入：无。输出：无；仅在距离上次动作不足间隔时阻塞补足剩余时间。

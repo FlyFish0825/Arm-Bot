@@ -47,6 +47,9 @@ struct JointState {
     ControlMode mode = ControlMode::Idle;  // 驱动器当前实际工作模式。
     uint16_t fault_code = 0;       // 驱动器原始错误码（位定义随品牌，见具体驱动头文件）。
     uint64_t timestamp_ns = 0;     // 数据采样时刻 [ns]，单调时钟起点为进程启动。
+    // 连续未收到预期反馈的拍数 [拍]：收到新反馈时清零，由 HAL 维护；L1 只统计事实，
+    // 是否因此采取保护动作由上层决定。
+    uint32_t missed_cycles = 0;
 };
 
 // 单个关节的控制指令：由上层控制算法填写，HAL 负责限幅、有效性检查与下发。
