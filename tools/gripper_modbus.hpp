@@ -40,7 +40,8 @@ public:
     };
 
     // 功能：绑定串口设备路径，不打开串口；start() 后由工作线程打开并自动重试。
-    explicit Tg9801Gripper(std::string device);
+    // 输入：device - 串口路径；cpu_affinity - 工作线程绑定的 CPU 核，<0 表示不绑定。
+    explicit Tg9801Gripper(std::string device, int cpu_affinity = -1);
 
     // 功能：停止工作线程并关闭串口。
     ~Tg9801Gripper();
@@ -94,6 +95,7 @@ private:
     void sleepInterruptible(int timeout_ms);
 
     std::string device_;                  // 串口设备路径，如 /dev/ttyS4。
+    int cpu_affinity_ = -1;               // 工作线程绑定的 CPU 核；<0 表示不绑定。
     int fd_ = -1;                         // 串口文件描述符，-1 表示未打开。
     std::atomic<bool> stop_{false};       // 线程停止标志。
     std::thread thread_;                  // 轮询线程。

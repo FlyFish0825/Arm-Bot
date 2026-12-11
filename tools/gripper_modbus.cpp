@@ -9,6 +9,8 @@
 
 #include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
+#include <sched.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -111,7 +113,8 @@ bool readExact(int fd, uint8_t* out, size_t len, int timeout_ms) {
 
 }  // namespace
 
-Tg9801Gripper::Tg9801Gripper(std::string device) : device_(std::move(device)) {}
+Tg9801Gripper::Tg9801Gripper(std::string device, int cpu_affinity)
+    : device_(std::move(device)), cpu_affinity_(cpu_affinity) {}
 
 Tg9801Gripper::~Tg9801Gripper() {
     stop();
@@ -324,6 +327,13 @@ void Tg9801Gripper::sleepInterruptible(int timeout_ms) {
 }
 
 void Tg9801Gripper::run() {
+    // 非实时线程：绑定到上位机通信所在核，避免干扰 CAN 实时控制。
+    if (cpu_affinity_ >= 0) {
+        cpu_set_t set;
+        CPU_ZERO(&set);
+        CPU_SET(cpu_affinity_, &set);
+        pthread_setaffinity_np(pthread_self(), sizeof(set), &set);
+    }
     uint32_t cycle = 0;  // 轮询拍计数，用于降低参数块读取频率（每 2 拍一次）。
     while (!stop_.load()) {
         if (fd_ < 0 && !openPort()) {
@@ -414,7 +424,8 @@ void Tg9801Gripper::run() {
 
 #else  // 非 Linux：空实现，保证开发机可编译检查。
 
-Tg9801Gripper::Tg9801Gripper(std::string device) : device_(std::move(device)) {}
+Tg9801Gripper::Tg9801Gripper(std::string device, int cpu_affinity)
+    : device_(std::move(device)), cpu_affinity_(cpu_affinity) {}
 Tg9801Gripper::~Tg9801Gripper() = default;
 bool Tg9801Gripper::start() { return false; }
 void Tg9801Gripper::stop() {}

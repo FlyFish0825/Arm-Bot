@@ -5,7 +5,7 @@
 # 寄存器映射与数值换算与左爪 C++ 实现（tools/gripper_modbus.hpp）一致：
 #   写 0x000F 速度原始值 [200,1500]、0x0010 位置原始值 [0,1000]（0=全开，1000=全闭）、
 #   0x0012 夹持力 [%]；不写 0x000E 启动位（实机验证会触发设备初始化/回零）；
-#   读 0x0008 位置反馈、0x000E..0x0012 参数块、0x0023 模式字、0x002F 启动反馈。
+#   读 0x0008 位置反馈、0x0012 力度、0x002F 启动反馈。
 # 线程模型：单工作线程独占串口轮询 10 Hz；HTTP 线程只读写缓存与指令邮箱。
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ SERIAL_PORT = os.environ.get("GRIPPER_SERIAL", "/dev/ttyS3")   # 右夹爪串口
 SLAVE_ID = int(os.environ.get("GRIPPER_SLAVE", "2"))           # 右夹爪 Modbus 从站。
 HTTP_HOST = os.environ.get("GRIPPER_BIND", "0.0.0.0")          # 监听地址（机器人内网）。
 HTTP_PORT = int(os.environ.get("GRIPPER_HTTP_PORT", "7900"))
+OPEN_ONLY = os.environ.get("GRIPPER_OPEN_ONLY") == "1"  # 外贴传感器且闭合下限未知时，只开放向全开方向的指令。
 
 POLL_PERIOD_S = 0.05       # 在线轮询周期 [s]：20 Hz 位置反馈与指令重发。
 FULL_BLOCK_EVERY = 2       # 每 2 拍（约 100 ms）读一次参数块/模式/启动反馈。
@@ -31,21 +32,21 @@ FRAME_GAP_S = 0.005        # 相邻 Modbus 事务间隔 [s]。
 WRITE_TIMEOUT_S = 0.2      # 请求写入超时 [s]。
 FRESH_S = 0.5              # 状态新鲜度窗口 [s]。
 MAX_FAILURES = 3           # 连续失败次数达到后判定离线。
-REOPEN_AFTER = 10          # 连续失败达到后重开串口，恢复 tty 异常。
+REOPEN_AFTER = 3          # 连续失败达到后重开串口，尽快从开机/总线异常中恢复。
 
 REG_POSITION = 0x0008  # 位置反馈原始值 [0,1000]。
-REG_START = 0x000E     # 启动/初始化位（已确认写 1 会触发回零，禁用写入，仅随参数块读取）。
+REG_START = 0x000E     # 启动/初始化位，仅在收到显式回零请求时写 1。
 REG_SPEED = 0x000F     # 速度原始值 [200,1500]。
 REG_TARGET = 0x0010    # 设备内目标位置原始值 [0,1000]。
 REG_FORCE = 0x0012     # 夹持力 [%]（20..100）。
-REG_MODE = 0x0023      # 模式/状态字。
-REG_ERROR = 0x002F     # 位置启动反馈（正常值 1；非错误码）。
+REG_STARTED = 0x002F   # 位置启动反馈；可用于显式回零确认，不代表设备掉电或拒绝控制。
 
 _lock = threading.Lock()
 _state = {
-    "present": False,   # 最近一次全量轮询成功且新鲜。
-    "moving": False,    # 目标与实测差超过 0.5%。
-    "error": 0,         # 设备错误码（0x002F）。
+    "moving": False,    # 已下发目标与实测差超过 1%。
+    "initialized": False,  # 兼容现有状态接口，表示位置启动反馈最近一次是否为 1。
+    "command_pending": False,  # 最新的初始化或运动命令尚未获得 Modbus 应答。
+    "command_error": "",  # 最近一次控制写入失败原因，独立于读反馈。
     "position": 0.0,    # 实测开度 [%]。
     "target": 0.0,      # 设备内目标开度 [%]。
     "force": 0.0,       # 夹持力回读 [%]。
@@ -54,6 +55,7 @@ _state = {
 _command: Optional[dict] = None  # 待执行指令 {position, speed, force}。
 _command_seq = 0                 # 指令入队序号。
 _init_requested = False          # 显式初始化请求（写 0x000E=1，触发回零）。
+_last_loop = time.monotonic()    # 工作线程最近一次循环心跳 [s]。
 
 
 def crc16(data: bytes) -> int:
@@ -118,13 +120,18 @@ def read_exact(fd: int, length: int) -> bytes:
 
 
 def transact(fd: int, request: bytes, response_length: int) -> bytes:
-    """一次 Modbus 事务：清输入、写请求、读定长应答并校验从站与 CRC。"""
+    """通过 fd 发送 request；读取 response_length 字节的正常应答，设备异常码以异常返回。"""
     termios.tcflush(fd, termios.TCIFLUSH)
     write_all(fd, request)
-    response = read_exact(fd, response_length)
+    header = read_exact(fd, 2)
+    # Modbus RTU 的异常应答只有 5 字节，按正常帧长度等待会丢失设备给出的异常码。
+    frame_length = 5 if header[1] & 0x80 else response_length
+    response = header + read_exact(fd, frame_length - len(header))
     expected_crc = int.from_bytes(response[-2:], "little")
-    if crc16(response[:-2]) != expected_crc or response[0] != SLAVE_ID or response[1] & 0x80:
+    if crc16(response[:-2]) != expected_crc or response[0] != SLAVE_ID:
         raise ValueError("Modbus 应答校验失败")
+    if response[1] == (request[1] | 0x80):
+        raise ValueError(f"Modbus 功能码 0x{request[1]:02X} 被拒绝（异常码 0x{response[2]:02X}）")
     time.sleep(FRAME_GAP_S)
     return response
 
@@ -179,15 +186,22 @@ def apply_command(fd: int, command: dict) -> bool:
 
 
 def worker() -> None:
-    """串口轮询线程：10 Hz 全量读取并应用最新指令；设备离线时 1 Hz 重试。"""
-    global _command, _command_seq, _state, _init_requested
+    """独占右爪串口，无参数或返回值；分别更新位置遥测和写入结果，连续读取失败时重开串口。"""
+    global _command, _command_seq, _state, _init_requested, _last_loop
     fd = -1
     online = False
     failures = 0
     applied_seq = 0
     active = None  # 已成功下发的指令；每周期重发（设备约 2.5 s 无指令会自行缓慢闭合）。
-    cycle = 0      # 轮询拍计数，用于降低参数块读取频率。
+    cycle = 0      # 轮询拍计数，用于降低非位置寄存器的读取频率。
+    init_deadline = 0.0  # 显式回零后等待启动反馈变为 1 的单调时刻上限 [s]。
     while True:
+        _last_loop = time.monotonic()  # 工作线程心跳；看门狗据此识别线程卡死。
+        if init_deadline and _last_loop >= init_deadline:
+            init_deadline = 0.0
+            with _lock:
+                _state["command_pending"] = False
+                _state["command_error"] = "右夹爪回零超时，未收到初始化完成反馈"
         if fd < 0:
             try:
                 fd = open_port()
@@ -195,78 +209,95 @@ def worker() -> None:
                 time.sleep(2.0)
                 continue
         was_online = online
-        ok = True
-        pos_raw = None
-        block = None
-        full = was_online and cycle % FULL_BLOCK_EVERY == 0
         try:
             pos_raw = read_registers(fd, REG_POSITION, 1)[0]
-            if full:
-                block = read_registers(fd, REG_START, 5)
-                _ = read_registers(fd, REG_MODE, 1)[0]  # 模式字暂不参与判定。
-                _ = read_registers(fd, REG_ERROR, 1)[0]  # 启动反馈，非错误码。
         except (OSError, TimeoutError, ValueError):
-            ok = False
-        if ok:
-            applied_now = False
-            with _lock:
-                do_init = _init_requested
-                _init_requested = False
-            if do_init:
-                # 显式初始化：设备重新上电后可能需要写 0x000E=1 回零（闭合后重新全开）。
-                try:
-                    write_register(fd, REG_START, 1)
-                    time.sleep(0.02)
-                    active = None
-                    applied_seq = _command_seq
-                except (OSError, TimeoutError, ValueError):
-                    ok = False
-            with _lock:
-                command = _command
-                seq = _command_seq
-            if command is not None and seq != applied_seq:
-                try:
-                    apply_command(fd, command)
-                    applied_seq = seq
-                    active = command
-                    applied_now = True
-                except (OSError, TimeoutError, ValueError):
-                    ok = False
-            if ok and active is not None and not applied_now:
-                # 周期性重发当前目标，防止设备端指令超时后自行闭合。
-                try:
-                    apply_command(fd, active)
-                except (OSError, TimeoutError, ValueError):
-                    ok = False
-        if ok:
-            now = time.monotonic()
-            with _lock:
-                _state["position"] = min(max((1000.0 - pos_raw) / 10.0, 0.0), 100.0)
-                if full:
-                    _state["force"] = float(block[4])
-                    # 0x002F 为「位置启动反馈」（正常值 1），不是错误码；错误位待厂商寄存器表确认。
-                    _state["error"] = 0
-                elif not was_online:
-                    _state["target"] = _state["position"]  # 刚恢复通信：以当前位置作为显示目标。
-                _state["moving"] = abs(_state["target"] - _state["position"]) > 1.0  # 设备到位死区约 ±1%。
-                _state["last_ok"] = now
-            online = True
-            failures = 0
-            cycle += 1
-            time.sleep(POLL_PERIOD_S)
-        else:
             failures += 1
             if failures >= MAX_FAILURES:
                 online = False
+                active = None
+                init_deadline = 0.0
+                with _lock:
+                    _state["initialized"] = False
+                    if _state["command_pending"]:
+                        _init_requested = False
+                        applied_seq = _command_seq
+                        _state["command_pending"] = False
+                        _state["command_error"] = "右夹爪反馈中断，指令已取消"
             if failures >= REOPEN_AFTER:
-                try:
-                    os.close(fd)
-                except OSError:
-                    pass
+                os.close(fd)
                 fd = -1
                 failures = 0
             cycle = 0
             time.sleep(POLL_PERIOD_S if online else OFFLINE_RETRY_S)
+            continue
+
+        # 位置读成功即刷新在线状态。参数读取及控制写入有自己的失败语义。
+        with _lock:
+            _state["position"] = min(max((1000.0 - pos_raw) / 10.0, 0.0), 100.0)
+            if not was_online and not _state["command_pending"] and active is None:
+                _state["target"] = _state["position"]
+            _state["last_ok"] = time.monotonic()
+        online = True
+        failures = 0
+
+        full = not was_online or cycle % FULL_BLOCK_EVERY == 0
+        if full:
+            try:
+                started = read_registers(fd, REG_STARTED, 1)[0]
+            except (OSError, TimeoutError, ValueError):
+                started = None
+            with _lock:
+                _state["initialized"] = started == 1
+                if started == 1 and init_deadline:
+                    init_deadline = 0.0
+                    _state["command_pending"] = False
+            try:
+                force = read_registers(fd, REG_FORCE, 1)[0]
+            except (OSError, TimeoutError, ValueError):
+                pass
+            else:
+                with _lock:
+                    _state["force"] = float(force)
+
+        with _lock:
+            do_init = _init_requested
+            _init_requested = False
+            command = _command
+            seq = _command_seq
+        new_command = command is not None and seq != applied_seq
+        command_error = ""
+        try:
+            if do_init:
+                active = None
+                write_register(fd, REG_START, 1)  # 仅响应显式请求，设备将回零。
+                init_deadline = time.monotonic() + 8.0
+                with _lock:
+                    _state["initialized"] = False
+            elif new_command:
+                applied_seq = seq  # 每条新命令只尝试一次，失败后由用户重新提交。
+                active = None
+                apply_command(fd, command)
+                active = command
+            elif active is not None:
+                # 启动反馈可能随设备状态变化。保持指令以 Modbus 写入结果为准，避免正常保位被中断。
+                apply_command(fd, active)
+        except (OSError, TimeoutError, ValueError) as error:
+            command_error = str(error)
+            active = None
+            print(f"右夹爪指令失败：{command_error}", flush=True)
+
+        with _lock:
+            if seq == _command_seq:
+                if new_command or (do_init and command_error):
+                    _state["command_pending"] = False
+                if command_error:
+                    _state["command_error"] = command_error
+                elif new_command:
+                    _state["target"] = command["position"]
+            _state["moving"] = active is not None and abs(_state["target"] - _state["position"]) > 1.0
+        cycle += 1
+        time.sleep(POLL_PERIOD_S)
 
 
 def snapshot() -> dict:
@@ -278,7 +309,11 @@ def snapshot() -> dict:
     return {
         "present": present,
         "moving": bool(present and data["moving"]),
-        "error": data["error"],
+        "error": 0,  # 保留网关字段，启动反馈和控制写入失败分别报告。
+        "initialized": present and data["initialized"],
+        "openOnly": OPEN_ONLY,
+        "commandPending": data["command_pending"],
+        "commandError": data["command_error"],
         "position": data["position"],
         "target": data["target"],
         "force": data["force"],
@@ -311,10 +346,20 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         global _command, _command_seq, _init_requested
         if self.path == "/init":
+            if OPEN_ONLY:
+                return self._json(409, {"error": "右夹爪处于仅全开模式，回零会使夹爪闭合"})
             # 初始化只在设备重新上电后需要；触发后设备会回零（先闭合再全开）。
+            if not snapshot()["present"]:
+                return self._json(503, {"error": "右夹爪离线"})
             with _lock:
+                if _state["command_pending"]:
+                    return self._json(409, {"error": "右夹爪正在处理上一条命令"})
+                _command_seq += 1
                 _init_requested = True
                 _command = None
+                _state["initialized"] = False
+                _state["command_pending"] = True
+                _state["command_error"] = ""
                 _state["target"] = _state["position"]
             return self._json(200, {"status": "accepted"})
         if self.path != "/move":
@@ -338,18 +383,35 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(400, {"error": "速度需在 1–100%"})
         if force != 0.0 and not 20.0 <= force <= 100.0:
             return self._json(400, {"error": "力度需为 0（不改）或 20–100%"})
+        if OPEN_ONLY:
+            if position != 100.0:
+                return self._json(409, {"error": "右夹爪处于仅全开模式，禁止下发闭合目标"})
+            force = 0.0  # 恢复时不写力度寄存器，只写速度与全开位置。
         if not snapshot()["present"]:
             return self._json(503, {"error": "右夹爪离线"})
         with _lock:
+            if _state["command_pending"]:
+                return self._json(409, {"error": "右夹爪正在处理上一条命令"})
             _command = {"position": position, "speed": speed, "force": force}
             _command_seq += 1
-            _state["target"] = position  # 立即反映目标，面板显示运动中。
+            _state["command_pending"] = True
+            _state["command_error"] = ""
         self._json(200, {"status": "accepted"})
 
 
+def _watchdog() -> None:
+    """看门狗：工作线程超过 6 s 无心跳则退出进程，由 systemd 自动重启。"""
+    while True:
+        time.sleep(2.0)
+        if time.monotonic() - _last_loop > 6.0:
+            print("gripper worker stalled; exiting for systemd restart", flush=True)
+            os._exit(1)
+
+
 def main() -> None:
-    """启动轮询线程与 HTTP 服务（阻塞）。"""
+    """启动轮询线程、看门狗与 HTTP 服务（阻塞）。"""
     threading.Thread(target=worker, daemon=True).start()
+    threading.Thread(target=_watchdog, daemon=True).start()
     server = ThreadingHTTPServer((HTTP_HOST, HTTP_PORT), Handler)
     server.serve_forever()
 
