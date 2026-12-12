@@ -740,12 +740,25 @@ const char* toString(TripReason reason) {
 // 功能：实时循环入口，适配 RealtimeLoop 的回调签名。
 // 输入：user - 本 HAL 实例指针。输出：无。
 void ArmHal::loopEntry(void* user) {
-    static_cast<ArmHal*>(user)->cycleStep();
+    auto& hal = *static_cast<ArmHal*>(user);
+    hal.cycleStep(hal.callback_, hal.callback_user_);
+}
+
+// 功能：让外部固定步长仿真使用与线程循环相同的控制路径，回调仅当拍有效。
+// 输入：callback、user 为控制函数和上下文；调用方独占实例并已预读状态。
+// 输出：满足同步单步条件并执行一拍返回 true，拒绝时不调用驱动。
+bool ArmHal::stepOnce(ArmControlCallback callback, void* user) {
+    if (!callback || running() || config_.pipeline_feedback ||
+        external_enabled_.load(std::memory_order_acquire) || safetyState() != SafetyState::Ready) {
+        return false;
+    }
+    cycleStep(callback, user);
+    return true;
 }
 
 // 功能：单拍控制流程：安全请求 → 有效性检查 → 控制计算 → 安全约束 → 下发并取回反馈。
-// 输入：无。输出：无。
-void ArmHal::cycleStep() {
+// 输入：callback、user 为当拍控制函数与上下文，允许空回调。输出：无。
+void ArmHal::cycleStep(ArmControlCallback callback, void* user) {
     // 1) 外部安全请求优先处理：急停与去使能。
     if (estop_requested_.exchange(false, std::memory_order_acq_rel)) {
         for (size_t i = 0; i < joint_count_; ++i) {
@@ -827,8 +840,8 @@ void ArmHal::cycleStep() {
                     last_tx_sequence_.store(snapshot.sequence, std::memory_order_relaxed);
                 }
             }
-        } else if (callback_ != nullptr) {
-            callback_(callback_user_, states_, commands_, joint_count_);
+        } else if (callback != nullptr) {
+            callback(user, states_, commands_, joint_count_);
             for (size_t i = 0; i < joint_count_; ++i) {
                 commands_[i].timestamp_ns = now;  // 回调内生成的指令统一打本拍时间戳。
             }

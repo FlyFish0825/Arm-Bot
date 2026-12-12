@@ -273,6 +273,11 @@ public:
     // 输出：成功返回 true；无关节或线程创建失败返回 false。
     bool start(ArmControlCallback callback, void* user);
 
+    // 功能：由外部时钟推进一次同步控制，复用周期回调、限幅和故障处理。
+    // 输入：callback、user 为本拍回调和上下文；调用者独占 HAL，首拍前须 readAll。
+    // 输出：执行一拍返回 true；实时线程运行、管线或外部指令模式、未就绪时拒绝。
+    bool stepOnce(ArmControlCallback callback, void* user);
+
     // 功能：停止实时循环并等待线程退出；不改变驱动器使能状态。
     // 输入：无。输出：无。
     void stop();
@@ -407,8 +412,8 @@ private:
     static void loopEntry(void* user);
 
     // 功能：单拍控制流程：安全请求 → 有效性检查 → 控制计算 → 安全约束 → 下发并取回反馈。
-    // 输入：无。输出：无。
-    void cycleStep();
+    // 输入：callback、user 为当拍控制函数与上下文，允许空回调。输出：无。
+    void cycleStep(ArmControlCallback callback, void* user);
 
     // 功能：对全部关节执行去使能、记录安全事件并把安全状态置为 Fault。
     // 输入：reason - 事件原因；joint - 触发关节下标（非单关节事件传 kMaxJoints）。

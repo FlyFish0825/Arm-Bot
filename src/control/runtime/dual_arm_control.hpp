@@ -43,7 +43,14 @@ public:
     // 输出：无。
     // 说明：双臂共享同一个 now_ns，保证同步轨迹在两臂上的采样时刻完全一致。
     void control(const arm_hal::JointState* states, arm_hal::JointCommand* commands) {
-        const uint64_t now_ns = arm_hal::steadyNowNs();
+        control(states, commands, arm_hal::steadyNowNs());
+    }
+
+    // 功能：按调用方时钟同步计算两臂，适用于固定步长仿真与回放。
+    // 输入：states 为先左后右的反馈，now_ns 为与轨迹起点同源的单调时间 [ns]。
+    // 输出：commands 写回两臂本拍指令，数组均须容纳 2×JointCount 个关节。
+    void control(const arm_hal::JointState* states, arm_hal::JointCommand* commands,
+                 uint64_t now_ns) {
         left_.control(states, commands, now_ns);
         right_.control(states + JointCount, commands + JointCount, now_ns);
     }
