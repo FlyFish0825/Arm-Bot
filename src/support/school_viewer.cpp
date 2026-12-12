@@ -86,6 +86,7 @@ struct ViewerInput {
     Mode mode{Mode::Position};       // 当前激活的控制模式（默认位置模式）。
     bool paused{};                   // 仿真暂停标志（空格键切换）。
     double x{}, y{};                 // 上一帧鼠标光标屏幕坐标 [px]，用于计算拖拽增量。
+    void (*keys)(int) = nullptr;     // 可选的应用按键回调，窗口线程独占。
 };
 
 // 功能：GLFW 键盘事件回调，处理退出、暂停、复位、控制模式切换与状态打印。
@@ -99,6 +100,13 @@ void onKey(GLFWwindow* window, int key, int, int action, int) {
         return;
     }
     auto& input = *static_cast<ViewerInput*>(glfwGetWindowUserPointer(window));
+    if (input.keys) {
+        input.keys(key);
+        if (key >= GLFW_KEY_1 && key <= GLFW_KEY_3) {
+            input.arm.reset();
+            return;
+        }
+    }
     switch (key) {
         case GLFW_KEY_ESCAPE: glfwSetWindowShouldClose(window, true); break;
         case GLFW_KEY_SPACE: input.paused = !input.paused; break;
@@ -172,13 +180,17 @@ void saveFrame(const char* path, mjrRect viewport, const mjrContext& context) {
 //   control - 用户控制回调，每个仿真步调用一次；
 //   overlay - 可选的渲染叠加回调（空则不追加显示内容）。
 // 输出：无返回值；窗口/OpenGL 初始化或文件保存失败时抛出 std::runtime_error。
-void runViewer(school::SchoolArm& arm, const char* preview, ControlStep control, SceneOverlay overlay) {
+// keys 为应用按键回调，help 为底栏说明；两者为空时保留原有控制模式。
+void runViewer(school::SchoolArm& arm, const char* preview, ControlStep control, SceneOverlay overlay,
+               void (*keys)(int), const char* help) {
     // 1. 创建 OpenGL 上下文（预览模式下隐藏窗口离屏渲染）。
     if (!glfwInit()) {
         throw std::runtime_error("GLFW initialization failed.");
     }
     glfwWindowHint(GLFW_VISIBLE, preview ? GLFW_FALSE : GLFW_TRUE);
-    auto* window = glfwCreateWindow(1120, 740, "School dual-arm | MuJoCo C++", nullptr, nullptr);
+    const bool omnibot = mj_name2id(arm.model(), mjOBJ_BODY, "chassis_base") >= 0;
+    const char* title = omnibot ? "OmniBot | MuJoCo" : "School dual-arm | MuJoCo C++";
+    auto* window = glfwCreateWindow(1120, 740, title, nullptr, nullptr);
     if (!window) {
         glfwTerminate();
         throw std::runtime_error("Cannot create OpenGL window.");
@@ -188,13 +200,14 @@ void runViewer(school::SchoolArm& arm, const char* preview, ControlStep control,
 
     // 2. 配置默认相机视角与键鼠交互回调。
     ViewerInput input{arm};
+    input.keys = keys;
     mjv_defaultCamera(&input.camera);
-    input.camera.azimuth = 135;
-    input.camera.elevation = -20;
-    input.camera.distance = 2.6;
+    input.camera.azimuth = omnibot ? 152 : 135;
+    input.camera.elevation = omnibot ? -14 : -20;
+    input.camera.distance = omnibot ? 2.75 : 2.6;
     input.camera.lookat[0] = 0.0;
     input.camera.lookat[1] = 0.0;
-    input.camera.lookat[2] = 0.9;
+    input.camera.lookat[2] = omnibot ? 0.79 : 0.9;
     glfwSetWindowUserPointer(window, &input);
     glfwGetCursorPos(window, &input.x, &input.y);
     glfwSetKeyCallback(window, onKey);
@@ -244,15 +257,16 @@ void runViewer(school::SchoolArm& arm, const char* preview, ControlStep control,
             const Eigen::Vector3d right = arm.rightToolPose().translation();
             std::ostringstream status;
             status << std::fixed << std::setprecision(2)
-                   << (input.mode == Mode::Position ? "Joint position (PD)" : "Joint torque")
+                   << (help ? "MuJoCo | Virtual HAL" :
+                       (input.mode == Mode::Position ? "Joint position (PD)" : "Joint torque"))
                    << (input.paused ? " / paused" : "") << "   t = " << state.time << " s";
             status << "\nL end [m] " << left.x() << ' ' << left.y() << ' ' << left.z()
                    << "    R end [m] " << right.x() << ' ' << right.y() << ' ' << right.z();
-            status << "\nL q [deg] ";
+            status << (help ? "\nModel L [deg] " : "\nL q [deg] ");
             for (int i = 0; i < 7; ++i) {
                 status << std::setprecision(0) << state.q[i] * 180 / mjPI << ' ';
             }
-            status << "\nR q [deg] ";
+            status << (help ? "\nModel R [deg] " : "\nR q [deg] ");
             for (int i = 7; i < school::kDof; ++i) {
                 status << std::setprecision(0) << state.q[i] * 180 / mjPI << ' ';
             }
@@ -262,7 +276,7 @@ void runViewer(school::SchoolArm& arm, const char* preview, ControlStep control,
             mjr_overlay(mjFONT_NORMAL, mjGRID_TOPLEFT, viewport, status.str().c_str(),
                         nullptr, &context);
             mjr_overlay(mjFONT_NORMAL, mjGRID_BOTTOMLEFT, viewport,
-                        "1  Position   2  Torque   Space  Pause   R  Reset   P  Print state",
+                        help ? help : "1  Position   2  Torque   Space  Pause   R  Reset   P  Print state",
                         nullptr, &context);
             if (preview) {
                 saveFrame(preview, viewport, context);
@@ -289,7 +303,9 @@ void runViewer(school::SchoolArm& arm, const char* preview, ControlStep control,
 //   control - 每步仿真的用户控制回调；
 //   overlay - 可选的渲染叠加回调。
 // 输出：正常退出返回 0，出现错误或用法不合法时向 std::cerr 输出错误并返回 1。
-int showSchool(int argc, char** argv, ControlStep control, SceneOverlay overlay) {
+// keys 与 help 为简易窗口的可选按键处理和使用说明。
+int showSchool(int argc, char** argv, ControlStep control, SceneOverlay overlay,
+               void (*keys)(int), const char* help) {
     try {
         int next = 1;  // 下一个待解析参数的位置，场景路径可以省略。
         const char* scene = next < argc && argv[next][0] != '-' ? argv[next++] : ARM_SCENE_PATH;
@@ -298,14 +314,14 @@ int showSchool(int argc, char** argv, ControlStep control, SceneOverlay overlay)
         if (mode == "--info" && next == argc) {
             printModel(arm);
         } else if (mode == "--preview" && next == argc - 1) {
-            runViewer(arm, argv[next], control, overlay);
+            runViewer(arm, argv[next], control, overlay, keys, help);
         } else if (mode == "--simple" && next == argc) {
-            runViewer(arm, nullptr, control, overlay);
+            runViewer(arm, nullptr, control, overlay, keys, help);
         } else if (mode.empty() && next == argc) {
 #ifdef ARM_MUJOCO_NATIVE_VIEWER
-            runNativeSchoolViewer(arm, scene, control, overlay);
+            runNativeSchoolViewer(arm, scene, control, overlay, keys);
 #else
-            runViewer(arm, nullptr, control, overlay);
+            runViewer(arm, nullptr, control, overlay, keys, help);
 #endif
         } else {
             throw std::runtime_error("Usage: arm_demo [scene.xml] [--info | --preview out.ppm | --simple]");

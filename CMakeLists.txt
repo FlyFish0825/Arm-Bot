@@ -257,6 +257,31 @@ set_target_properties(arm_demo PROPERTIES
 configure_file("${MUJOCO_ROOT}/bin/mujoco.dll" mujoco.dll COPYONLY)
 configure_file("${GLFW_BIN}/glfw3.dll" glfw3.dll COPYONLY)
 
+# 虚拟双臂与原有演示共用查看器，物理步长同时作为 HAL 与 L2 的控制周期。
+add_executable(arm_sim src/simulation/main.cpp src/support/school_viewer.cpp)
+target_compile_features(arm_sim PRIVATE cxx_std_17)
+target_include_directories(arm_sim SYSTEM PRIVATE "${MUJOCO_ROOT}/include" "${GLFW_ROOT}/include")
+set(OMNIBOT_URDF "${CMAKE_CURRENT_SOURCE_DIR}/models/omnibot_config/description/scene.urdf")
+set(OMNIBOT_SCENE "${CMAKE_CURRENT_BINARY_DIR}/omnibot_scene.xml")
+find_program(OMNIBOT_PYTHON NAMES python3 python)
+if(NOT OMNIBOT_PYTHON)
+    set(OMNIBOT_PYTHON python)
+endif()
+add_custom_command(OUTPUT "${OMNIBOT_SCENE}"
+    COMMAND "${OMNIBOT_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/omnibot_mjcf.py"
+            "${OMNIBOT_URDF}" "${OMNIBOT_SCENE}"
+    DEPENDS "${OMNIBOT_URDF}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/omnibot_mjcf.py"
+    VERBATIM)
+target_sources(arm_sim PRIVATE "${OMNIBOT_SCENE}")
+target_compile_definitions(arm_sim PRIVATE ARM_SCENE_PATH="${OMNIBOT_SCENE}")
+target_link_libraries(arm_sim PRIVATE arm_hal arm_ctrl::core "${MUJOCO_LINK}" "${GLFW_LINK}" Eigen3::Eigen)
+set_target_properties(arm_sim PROPERTIES RUNTIME_OUTPUT_DIRECTORY "$<1:${CMAKE_CURRENT_BINARY_DIR}>")
+if(MSVC)
+    target_compile_options(arm_sim PRIVATE /W4 /utf-8)
+else()
+    target_compile_options(arm_sim PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
 # 自碰撞胶囊监控原型：机身+双臂的胶囊包络拟合、逐拍距离统计与 MuJoCo 叠加显示。
 add_executable(collision_demo)
 target_sources(collision_demo PRIVATE
@@ -331,7 +356,7 @@ if(ARM_MUJOCO_NATIVE_VIEWER)
     target_include_directories(mujoco_simulate_ui SYSTEM PRIVATE "${lodepng_SOURCE_DIR}")
     target_link_libraries(mujoco_simulate_ui PUBLIC "${MUJOCO_LINK}" "${GLFW_LINK}")
 
-    foreach(demo IN ITEMS arm_demo collision_demo)
+    foreach(demo IN ITEMS arm_demo collision_demo arm_sim)
         target_sources(${demo} PRIVATE src/support/school_native_viewer.cpp)
         target_compile_definitions(${demo} PRIVATE ARM_MUJOCO_NATIVE_VIEWER)
         target_link_libraries(${demo} PRIVATE mujoco_simulate_ui)

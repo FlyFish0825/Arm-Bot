@@ -22,8 +22,10 @@ public:
     // 功能：创建 GLFW 窗口并绑定项目回调。
     // 输入：arm - 双臂模型与数据；control - 仿真步回调；overlay - 可选的胶囊与统计叠加回调。
     // 输出：完成构造的适配器；由 Simulate 接管窗口生命周期。
-    SchoolViewerAdapter(school::SchoolArm& arm, ControlStep control, SceneOverlay overlay)
-        : arm_(arm), control_(control), overlay_(overlay) {}
+    // keys 为虚拟双臂的可选按键回调，窗口关闭前有效。
+    SchoolViewerAdapter(school::SchoolArm& arm, ControlStep control, SceneOverlay overlay,
+                        void (*keys)(int))
+        : arm_(arm), control_(control), overlay_(overlay), keys_(keys) {}
 
     // 功能：让官方界面先处理输入，再推进受墙钟预算限制的一批仿真步。
     // 输入：无；官方 RenderLoop 在模型载入后调用。
@@ -54,6 +56,8 @@ public:
             sim.Sync();
             if (reset) {
                 arm_.reset();
+                if (keys_) keys_('R');
+                sim.pert.active = 0;
                 history_offset_ = 0;
                 sim.history_cursor_ = 0;
                 mj_getState(arm_.model(), arm_.data(), sim.history_.data(), mjSTATE_INTEGRATION);
@@ -79,6 +83,10 @@ public:
         if (!(dt > 0.0) || !std::isfinite(dt)) {
             sim.run = 0;
             sim.pending_.ui_update_simulation = true;
+        }
+        if (dt != previous_dt_) {
+            previous_dt_ = dt;
+            restart_control_ = true;
         }
         if (sim.speed_changed || !sim.run || changed_pose) {
             remaining_ = 0.0;
@@ -124,6 +132,28 @@ public:
         }
         frame_ready_ = false;
         auto& sim = *static_cast<mujoco::Simulate*>(state().userdata);
+        if (keys_) {
+            // 原生面板已显示运行状态，仅补充被测控制器反馈和鼠标扰动量。
+            hud_.clear();
+            if (mode_ == Mode::Manual) {
+                hud_ = "Manual torque [Nm] | Control panel";
+            } else if (overlay_) {
+                overlay_(arm_, sim.scn, hud_, refresh_overlay_);
+            }
+            if (sim.pert.select > 0) {
+                const int body = sim.pert.select;
+                const char* name = mj_id2name(arm_.model(), mjOBJ_BODY, body);
+                const auto* wrench = arm_.data()->xfrc_applied + 6 * body;
+                std::ostringstream load;
+                load << '\n' << (name ? name : "Selected body") << std::fixed << std::setprecision(2)
+                     << "    " << (sim.pert.active ? mju_norm3(wrench) : 0.0) << " N    "
+                     << (sim.pert.active ? mju_norm3(wrench + 3) : 0.0) << " Nm";
+                hud_ += load.str();
+            }
+            hud_ += "\nF8 Point   F9 Trajectory   F10 Manual   F11 User   F12 Print";
+            refresh_overlay_ = false;
+            return resized;
+        }
         const Eigen::Vector3d left = arm_.leftToolPose().translation();    // 左末端世界系位置 [m]。
         const Eigen::Vector3d right = arm_.rightToolPose().translation();  // 右末端世界系位置 [m]。
         std::ostringstream status;
@@ -172,6 +202,21 @@ private:
         if (ui->type == mjEVENT_FILESDROP) {
             showSceneMessage(sim);
             return;
+        }
+        // 原生方向键保留历史回看和单步，Ctrl 加方向键调节点目标，编辑框优先。
+        if (self.keys_ && ui->type == mjEVENT_KEY && !ui->alt && !ui->shift &&
+            !sim.ui0.editsect && !sim.ui1.editsect) {
+            if (ui->control && ui->key >= mjKEY_RIGHT && ui->key <= mjKEY_UP) {
+                self.keys_(ui->key);
+                return;
+            }
+            if (!ui->control && (ui->key == mjKEY_F8 || ui->key == mjKEY_F9 ||
+                                 ui->key == mjKEY_F11)) {
+                self.setMode(sim, Mode::Position);
+                self.keys_(ui->key == mjKEY_F8 ? '1' : ui->key == mjKEY_F9 ? '2' : '3');
+                sim.pending_.reset = true;
+                return;
+            }
         }
         if (ui->type == mjEVENT_KEY && !ui->control && !ui->alt && !ui->shift &&
             !sim.ui0.editsect && !sim.ui1.editsect) {
@@ -225,6 +270,12 @@ private:
             sim.scrub_index = 0;
             sim.pending_.ui_update_simulation = true;
         }
+        // 每帧可能推进多拍，按当前姿态和速度逐拍重算扰动力，松手后下一拍撤力。
+        if (keys_) {
+            mju_zero(arm_.data()->xfrc_applied, 6 * arm_.model()->nbody);
+            mjv_applyPerturbPose(arm_.model(), arm_.data(), &sim.pert, 0);
+            mjv_applyPerturbForce(arm_.model(), arm_.data(), &sim.pert);
+        }
         if (mode_ == Mode::Manual) {
             sim.InjectNoise(sim.key);
         }
@@ -237,6 +288,8 @@ private:
     school::SchoolArm& arm_;  // 双臂模型与当前状态，借用至窗口关闭。
     ControlStep control_;  // 推进一拍并更新项目统计。
     SceneOverlay overlay_;  // 可选的项目显示回调。
+    void (*keys_)(int);  // 虚拟硬件试验台按键回调，空指针沿用原演示快捷键。
+    double previous_dt_ = 0.0;  // 上次使用的物理步长 [s]，原生面板改值后重新配置控制器。
     void (*native_event_)(mjuiState*) = nullptr;  // 官方事件入口，首次轮询时保存。
     Mode mode_ = Mode::Position;  // 启动后默认运行位置控制。
     bool restart_control_ = true;  // 下一拍从当前关节角重新对齐参考。
@@ -258,14 +311,15 @@ private:
 // 功能：将已加载的双臂模型交给官方 Simulate，启动窗口主循环。
 // 输入：arm - 双臂模型与数据；scene - 场景文件路径；control - 推进回调；overlay - 可选叠加回调。
 // 输出：关闭窗口后返回，异常时释放渲染场景并向上抛出。
+// keys 为应用按键回调，空指针沿用演示快捷键。
 void runNativeSchoolViewer(school::SchoolArm& arm, const char* scene,
-                           ControlStep control, SceneOverlay overlay) {
+                           ControlStep control, SceneOverlay overlay, void (*keys)(int)) {
     mjvCamera camera{};
     mjvOption option{};
     mjvPerturb perturb{};
     mjv_defaultPerturb(&perturb);
     auto sim = std::make_unique<mujoco::Simulate>(
-        std::make_unique<SchoolViewerAdapter>(arm, control, overlay),
+        std::make_unique<SchoolViewerAdapter>(arm, control, overlay, keys),
         &camera, &option, &perturb, false);
 
     // 官方主循环会在第一帧从该请求载入模型，模型所有权仍由 SchoolArm 管理。

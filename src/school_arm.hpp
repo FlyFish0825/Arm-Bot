@@ -76,11 +76,22 @@ public:
             dof_adr_[i] = model_->jnt_dofadr[joint_[i]];
             torque_limit_[i] = model_->actuator_ctrlrange[2 * actuator_[i] + 1];
         }
-        // URDF 转换器合并了固定关节，末端参考取第 7 臂连杆。
-        left_end_body_ = mj_name2id(model_.get(), mjOBJ_BODY, "left_arm_link7");
-        right_end_body_ = mj_name2id(model_.get(), mjOBJ_BODY, "right_arm_link7");
+        // 整机模型保留工具坐标系；合并固定关节的学校模型以第七连杆为末端。
+        left_end_body_ = mj_name2id(model_.get(), mjOBJ_BODY, "left_eef");
+        right_end_body_ = mj_name2id(model_.get(), mjOBJ_BODY, "right_eef");
+        if (left_end_body_ < 0 || right_end_body_ < 0) {
+            left_end_body_ = mj_name2id(model_.get(), mjOBJ_BODY, "left_arm_link7");
+            right_end_body_ = mj_name2id(model_.get(), mjOBJ_BODY, "right_arm_link7");
+        }
         if (left_end_body_ < 0 || right_end_body_ < 0) {
             throw std::runtime_error("missing end link body (left_arm_link7 / right_arm_link7)");
+        }
+        // 由场景提供可保持的起姿 [rad]；无该关键帧时沿用默认零位。
+        const int home_id = mj_name2id(model_.get(), mjOBJ_KEY, "arm_home");
+        if (home_id >= 0) {
+            for (int i = 0; i < kDof; ++i) {
+                home_[i] = model_->key_qpos[home_id * model_->nq + qpos_adr_[i]];
+            }
         }
         reset();
     }
@@ -88,11 +99,12 @@ public:
     SchoolArm(const SchoolArm&) = delete;
     SchoolArm& operator=(const SchoolArm&) = delete;
 
-    // 功能：将仿真状态重置到 home（零位），清零速度并刷新运动学/动力学缓存。
+    // 功能：将仿真状态重置到场景起姿，清零速度并刷新运动学/动力学缓存。
     // 输入：无。
     // 输出：无。
     void reset() {
         mj_resetData(model_.get(), data_.get());
+        last_torque_.setZero();  // 复位后的首帧反馈不能带入上次试验的驱动力矩。
         for (int i = 0; i < kDof; ++i) {
             data_->qpos[qpos_adr_[i]] = home_[i];
         }
@@ -165,12 +177,12 @@ public:
         return result;
     }
 
-    // 功能：读取左臂第 7 连杆在 MuJoCo 世界坐标系中的当前位姿。
+    // 功能：读取左臂工具系在 MuJoCo 世界系的位姿，缺少工具系时取第七连杆。
     // 输入：无。
     // 输出：Eigen::Isometry3d 刚体位姿（平移单位 [m]）。
     Eigen::Isometry3d leftToolPose() const { return bodyPose(left_end_body_); }
 
-    // 功能：读取右臂第 7 连杆在 MuJoCo 世界坐标系中的当前位姿。
+    // 功能：读取右臂工具系在 MuJoCo 世界系的位姿，缺少工具系时取第七连杆。
     // 输入：无。
     // 输出：Eigen::Isometry3d 刚体位姿（平移单位 [m]）。
     Eigen::Isometry3d rightToolPose() const { return bodyPose(right_end_body_); }
@@ -215,7 +227,7 @@ public:
     double dt() const { return model_->opt.timestep; }
     // 功能：获取当前仿真累计时间 [s]。
     double time() const { return data_->time; }
-    // 功能：获取双臂默认零位关节角向量 [rad]。
+    // 功能：获取双臂默认起姿关节角向量 [rad]。
     const Vector& home() const { return home_; }
     // 功能：获取各轴执行器的最大力矩幅值向量 [N·m]。
     const Vector& torqueLimit() const { return torque_limit_; }
@@ -259,7 +271,7 @@ private:
     std::array<int, kDof> dof_adr_{};        // 各关节在 data_->qvel / qfrc_bias 中的起始下标。
     int left_end_body_ = -1;                 // 左臂末端连杆（left_arm_link7）的 body ID。
     int right_end_body_ = -1;                // 右臂末端连杆（right_arm_link7）的 body ID。
-    Vector home_ = Vector::Zero();           // 复位默认关节角（全零）[rad]。
+    Vector home_ = Vector::Zero();           // 复位关节角 [rad]，无场景起姿时为全零。
     Vector torque_limit_ = Vector::Constant(5.0);  // 各轴力矩上限缓存 [N·m]，构造时从执行器 ctrlrange 读取。
     Vector last_torque_ = Vector::Zero();    // 最近一次下发的力矩向量 [N·m]。
     double kp_ = 150.0;                      // 位置模式内置 PD 比例增益 [N·m/rad]，可用 setPositionGains 调整。
