@@ -3,7 +3,7 @@
 本仓库由三部分组成：
 
 - **通用机械臂核心算法库 [`ArmControl`](third_party/ArmControl/README.md)**；
-- **基于该库构建的学校 7+7 轴双臂机器人仿真应用**（URDF 运动学/刚体惯性导入、轨迹生成、逆运动学求解与 MuJoCo 实时仿真验证）；
+- **MuJoCo 双臂仿真**，包括学校双臂运动学演示和 [OmniBot 控制算法试验台](#omnibot-sim)。使用 `arm_sim` 可以给机械臂施加外力、调试自己的控制算法并导出逐拍数据。
 - **面向真实机械臂的硬件抽象层 `arm_hal`**（睿尔曼关节模块 CANFD 驱动、1 kHz 实时控制循环、统一安全状态机、ABCP 上位机协议与网页上位机）。
 
 ---
@@ -17,7 +17,12 @@
 ├── AGENTS.md                     # 仓库目录规范与强制中文注释规范
 ├── src/                          # 实际应用项目源码
 │   ├── main.cpp                  # 主控入口：左臂 YZ 平面圆周轨迹（位置/力矩双模式）+ 自碰撞监控
-│   ├── school_arm.hpp            # 学校 14 轴双臂 MuJoCo 硬件抽象封装
+│   ├── school_arm.hpp            # 学校双臂和 OmniBot 共用的 14 轴 MuJoCo 模型封装
+│   ├── control/                  # L2 点目标跟踪、固定轨迹插值和双臂同步控制
+│   ├── simulation/
+│   │   ├── main.cpp              # arm_sim 入口、试验模式、无窗口运行与数据导出
+│   │   ├── mujoco_arm.hpp        # 14 轴虚拟驱动、坐标转换与物理步进
+│   │   └── user_control.hpp      # 自定义控制算法入口
 │   ├── collision/                # 胶囊自碰撞监控（检测与可视化，不参与物理与控制）
 │   │   ├── self_collision.hpp / .cpp    # 胶囊拟合、线段/胶囊距离与逐拍监控器（无 MuJoCo 依赖）
 │   │   ├── school_collision.hpp / .cpp  # 学校双臂监控器：包络构建、每拍距离统计与视图叠加
@@ -47,6 +52,7 @@
 │   ├── ik_hal_integration_test.cpp  # 差分 IK → HAL 约束 → 驱动伺服帧整链验证
 │   └── realman_loopback_transport.hpp / .cpp  # 睿尔曼总线环回模拟（无硬件验证用）
 ├── tools/                        # 辅助工具
+│   ├── omnibot_mjcf.py           # 用整机 URDF 生成 MuJoCo 场景
 │   ├── abcp_board_service.cpp    # ABCP 板端服务：SocketCAN 双臂 14 轴 + TCP/UDP 遥测 + 夹爪
 │   ├── board_probe.cpp           # 板上只读探针：SocketCAN 初始化单关节并读取状态
 │   ├── board_move_test.cpp       # 板上小范围移动测试：单关节小幅往返与保护
@@ -59,7 +65,7 @@
 │   └── capsule-editor/           # 碰撞几何工作台（离线 HTML，见其 README）
 ├── models/school/                # 学校双臂机器人模型（school.urdf、school.xml、scene.xml、STL 网格）
 │   └── generated/                # urdf_to_header 生成的左右臂模型头文件（编译进程序）
-├── models/omnibot_config/        # 轮足机器人整机 URDF 与 STL（网页上位机三维显示用）
+├── models/omnibot_config/        # 网页上位机与 arm_sim 共用的整机 URDF 和 STL
 ├── docs/
 │   ├── admittance_bench_2026-12-04.md # 导纳+IK+安全速度 QP 单拍耗时实测与 RK3506 估算报告
 │   ├── ikseed_kdtree_benchmark.txt   # 7 轴左臂暖启动与 KD 种子池 IK 基准测试汇总
@@ -93,7 +99,61 @@
 
 ---
 
-## 三、仿真应用项目：学校双臂机器人系统
+## 三、双臂仿真
+
+<a id="omnibot-sim"></a>
+
+### OmniBot 控制算法试验台（arm_sim）
+
+`arm_sim` 在本机运行。每隔 **2 ms 仿真时间**，控制器读取 14 个关节的实际位置、速度和驱动力矩，生成下一拍指令。HAL 执行限幅和故障处理，虚拟驱动把指令转换成电机力矩，MuJoCo 再推进一步。暂停或降低播放倍率时，控制器和轨迹共用仿真时钟。试验使用内存中的虚拟驱动，无需连接板卡或 CAN 总线。
+
+#### 编译与启动
+
+按[依赖环境](#六依赖环境)安装仿真 SDK，准备 Python 3.9 或更高版本。场景生成只使用 Python 标准库。在仓库根目录用 PowerShell 运行以下命令。示例使用单配置构建目录 `build-release`。
+
+```powershell
+cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release -DARM_BUILD_SIMULATION=ON -DARM_MUJOCO_NATIVE_VIEWER=ON
+cmake --build build-release --target arm_sim --parallel 4
+.\build-release\arm_sim.exe
+```
+
+默认打开 **MuJoCo Simulate**，窗口标题为 `MuJoCo : OmniBot`。构建时，[场景生成脚本](tools/omnibot_mjcf.py)读取[整机 URDF](models/omnibot_config/description/scene.urdf)，生成 `build-release/omnibot_scene.xml`。修改 URDF 后重新构建即可。底盘、升降机构和头部固定，夹爪随手臂运动，左右臂各控制 7 轴。
+
+模型中每轴的力矩上限为 **5 N·m**。双臂水平伸直时，两侧肩关节抵抗重力分别需要约 5.54 和 5.68 N·m，因此复位时将左右 J2 的**模型角**设为 0.85 rad（约 48.7°），其余关节为零。位置和速度模式使用近似伺服与偏置力补偿，力矩模式直接施加限幅后的控制器输出。
+
+#### 手动施加干扰
+
+1. 按 **F8** 进入点目标跟踪，等双臂停稳。若界面处于暂停状态，按空格继续。
+2. 用鼠标左键双击前臂或夹爪，确认窗口下方出现所选连杆名称。
+3. 按住 **Ctrl + 鼠标右键** 拖动施加外力，或按住 **Ctrl + 鼠标左键** 拖动施加力矩。拖动时加按 **Shift** 可以切换操作方向。下方显示外力大小（N）和力矩大小（N·m）。
+4. 松开鼠标撤力，观察实际角度偏离目标多少、多久恢复。按空格暂停后可以回看运动过程。
+
+| 原生界面操作 | 用途 |
+| --- | --- |
+| **F8** | 点目标跟踪。用 Ctrl + ← / → 选择关节，Ctrl + ↑ / ↓ 每次调整目标 5° |
+| **F9** | 执行 6 秒双臂轨迹，依次屈肘、移动肩关节、返回起姿 |
+| **F10** | 暂停并清空控制输入。用右侧 **Control** 面板手动给电机力矩，再单步或继续运行 |
+| **F11** | 从起姿运行自定义算法，默认示例让左右 J4 周期性屈伸 |
+| **F12** | 向终端打印关节状态、执行器输入、偏置力矩和末端位置 |
+| **空格 / Backspace** | 暂停或继续 / 复位当前试验 |
+| **← / → / History** | 回看历史、前进一帧或拖动历史滑块。暂停在最新帧时，→ 执行一拍控制和仿真 |
+| **Joint / Watch** | 暂停时调整关节姿态，或按下标查看位置 `qpos`、速度 `qvel` 和电机输入 `ctrl` |
+
+#### 测试自己的算法
+
+打开 [user_control.hpp](src/simulation/user_control.hpp)，选择位置、速度或力矩模式，在 `compute()` 中读取关节反馈并填写相应指令和有效标志。轴序为左 J1～J7、右 J1～J7。角度用 rad，速度用 rad/s，力矩用 N·m。**算法、窗口下方的电机反馈和 CSV 使用电机坐标，原生 Joint 面板使用模型坐标**，左臂 J2、J4、J6 的符号相反，虚拟驱动负责转换。
+
+修改后关闭正在运行的程序，重新构建 `arm_sim`，打开窗口按 F11。需要比较不同参数时，也可以无窗口运行。下面三个命令分别指定试验模式、仿真秒数和可选的 CSV 输出路径。
+
+```powershell
+.\build-release\arm_sim.exe --run point 4 point.csv
+.\build-release\arm_sim.exe --run trajectory 8 trajectory.csv
+.\build-release\arm_sim.exe --run user 10 user.csv
+```
+
+每拍记录 14 行，每行对应一个关节。`time_s` 是积分后的仿真时间，`axis` 是关节编号，`mode` 的 1、2、3 分别表示位置、速度和力矩模式。根据模式选择 `ref_rad`、`ref_rad_s` 或 `ref_Nm` 作为该拍指令，`q_rad` 和 `dq_rad_s` 是实际位置与速度，`torque_Nm` 是驱动施加的力矩。轨迹运行 8 秒时，最后 2 秒可用于观察末点保持误差。
+
+### 学校双臂机器人系统（arm_demo）
 
 主工程基于 `ArmControl` 完成了从模型导入到仿真闭环控制的完整链路：
 
@@ -311,7 +371,7 @@ cmake --build build --target regenerate_school_models
 
 在 RK3506 目标板上没有 CMake 时，可用 [tools/board_build.sh](tools/board_build.sh) 直接编译板上工具（只读探针、小范围移动测试与 ABCP 服务）：`sh board_build.sh`，产物在 `build/`。
 
-**官方仿真窗口**
+**学校双臂演示的官方仿真窗口**（OmniBot 的快捷键见[控制算法试验台](#omnibot-sim)）
 
 | 操作 | 用途 |
 | --- | --- |
